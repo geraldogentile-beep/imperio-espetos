@@ -38,7 +38,7 @@ function validar(n) {
   const reqItem = ["numero_item", "codigo_ncm", "codigo_produto", "descricao", "quantidade_comercial", "quantidade_tributavel", "cfop",
     "valor_unitario_comercial", "valor_unitario_tributavel", "valor_bruto", "unidade_comercial", "unidade_tributavel",
     "icms_origem", "icms_situacao_tributaria", "pis_situacao_tributaria", "cofins_situacao_tributaria"];
-  let bruto = 0, desc = 0;
+  let bruto = 0, desc = 0, outras = 0;
   (n.items || []).forEach((it, i) => {
     for (const k of reqItem) if (it[k] === undefined || it[k] === "") erros.push({ campo: `items[${i}].${k}`, mensagem: "obrigatorio" });
     if (!/^\d{8}$/.test(it.codigo_ncm || "")) erros.push({ campo: `items[${i}].codigo_ncm`, mensagem: "NCM deve ter 8 digitos" });
@@ -52,7 +52,10 @@ function validar(n) {
     if (it.valor_desconto !== undefined && cent(it.valor_desconto) > cent(it.valor_bruto)) {
       erros.push({ campo: `items[${i}].valor_desconto`, mensagem: "desconto maior que o valor do item" });
     }
-    bruto += cent(it.valor_bruto); desc += cent(it.valor_desconto || 0);
+    if (it.valor_outras_despesas !== undefined && !(cent(it.valor_outras_despesas) > 0)) {
+      erros.push({ campo: `items[${i}].valor_outras_despesas`, mensagem: "deve ser maior que zero" });
+    }
+    bruto += cent(it.valor_bruto); desc += cent(it.valor_desconto || 0); outras += cent(it.valor_outras_despesas || 0);
   });
 
   let pagos = 0;
@@ -61,7 +64,7 @@ function validar(n) {
     if (["03", "04", "17"].includes(f.forma_pagamento) && !f.tipo_integracao) erros.push({ campo: `formas_pagamento[${i}].tipo_integracao`, mensagem: "obrigatorio para cartao/pix dinamico" });
     pagos += cent(f.valor_pagamento);
   });
-  const vNF = bruto - desc;
+  const vNF = bruto - desc + outras;   // vNF = vProd - vDesc + vOutro
   const troco = cent(n.valor_troco || 0);
   if (pagos - troco !== vNF) {
     erros.push({ campo: "formas_pagamento", mensagem: `soma dos pagamentos (${pagos / 100}) menos troco (${troco / 100}) diferente do total da nota (${vNF / 100})` });

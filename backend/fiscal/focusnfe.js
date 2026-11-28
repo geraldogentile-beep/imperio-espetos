@@ -53,6 +53,22 @@ export function ratearDesconto(itens, desconto) {
   return partes.map(reais);
 }
 
+// Divide um acrescimo (a taxa de entrega, em "outras despesas") entre os
+// itens, na proporcao do valor de cada um. Diferente do desconto, nao tem
+// teto: a taxa pode passar do valor de um item barato. O resto do
+// arredondamento vai para o item mais caro.
+export function ratearAcrescimo(itens, valor) {
+  const c = centavos(valor);
+  if (c <= 0 || !itens.length) return itens.map(() => 0);
+  const totalC = itens.reduce((s, it) => s + centavos(it.valorTotal), 0);
+  if (totalC <= 0) return itens.map((_, i) => (i === 0 ? reais(c) : 0));
+  const partes = itens.map(it => Math.floor((centavos(it.valorTotal) * c) / totalC));
+  let maior = 0;
+  itens.forEach((it, i) => { if (centavos(it.valorTotal) > centavos(itens[maior].valorTotal)) maior = i; });
+  partes[maior] += c - partes.reduce((s, p) => s + p, 0);
+  return partes.map(reais);
+}
+
 // Codigos de forma de pagamento (tPag) da NF-e 4.00
 export const TPAG = {
   dinheiro: "01", credito: "03", debito: "04",
@@ -66,14 +82,24 @@ const PRECISA_INTEGRACAO = new Set(["03", "04", "17"]);
 // Quando os pagamentos passam do valor da nota (por causa da gorjeta), tira a
 // diferenca proporcionalmente, para que a soma bata exatamente com a nota.
 export function montarFormasPagamento(pagamentos, valorNota, cfg) {
-  const codigoDe = (tipo) => ({
-    dinheiro: TPAG.dinheiro,
-    cartao: cfg.cartaoCodigo === "04" ? TPAG.debito : TPAG.credito,
-    pix: cfg.pixCodigo === "17" ? TPAG.pixDinamico : TPAG.pixEstatico,
-  })[tipo] || TPAG.outros;
+  // Credito e debito vao separados (contadora, 27/11/2026): o caixa marca a
+  // modalidade no pagamento. Venda antiga, de antes disso, so tem "cartao" e
+  // sai como a config fiscal diz.
+  const codigoDoCartao = (modalidade) =>
+    modalidade === "debito" ? TPAG.debito
+      : modalidade === "credito" ? TPAG.credito
+        : (cfg.cartaoCodigo === "04" ? TPAG.debito : TPAG.credito);
+  const codigoDe = (p) => {
+    if (p.tipo === "cartao") return codigoDoCartao(p.cartao);
+    if (p.tipo === "credito" || p.tipo === "debito") return codigoDoCartao(p.tipo);
+    return ({
+      dinheiro: TPAG.dinheiro,
+      pix: cfg.pixCodigo === "17" ? TPAG.pixDinamico : TPAG.pixEstatico,
+    })[p.tipo] || TPAG.outros;
+  };
 
   const lista = (pagamentos || [])
-    .map(p => ({ codigo: codigoDe(p.tipo), c: centavos(p.valor) }))
+    .map(p => ({ codigo: codigoDe(p), c: centavos(p.valor) }))
     .filter(p => p.c > 0);
   const alvo = centavos(valorNota);
   if (!lista.length) throw new ErroFiscal("A venda nao tem forma de pagamento registrada", { definitivo: true });
@@ -100,13 +126,19 @@ export function montarFormasPagamento(pagamentos, valorNota, cfg) {
 // Monta o corpo da NFC-e.
 //   itens: snapshot fiscal de montarItensFiscais (valores ja em reais)
 //   valorNota: o que foi cobrado pela venda, ja com desconto e sem gorjeta
-export function montarNfce({ cfg, itens, valorNota, pagamentos, cpf, nome, entrega = false, agora = new Date() }) {
+//   outrasDespesas: taxa de entrega (nao e produto; vai em vOutro, por item)
+// Total da nota = produtos - desconto + outras despesas. A Focus soma os
+// totais a partir dos itens.
+export function montarNfce({ cfg, itens, valorNota, pagamentos, cpf, nome, entrega = false, outrasDespesas = 0, agora = new Date() }) {
   const somaItens = reais(itens.reduce((s, it) => s + centavos(it.valorTotal), 0));
-  const desconto = reais(centavos(somaItens) - centavos(valorNota));
+  const outras = Math.max(0, reais(centavos(outrasDespesas)));
+  const desconto = reais(centavos(somaItens) + centavos(outras) - centavos(valorNota));
   if (desconto < 0) {
-    throw new ErroFiscal(`Valor da venda (R$ ${Number(valorNota).toFixed(2)}) maior que a soma dos itens (R$ ${somaItens.toFixed(2)})`, { definitivo: true });
+    const comTaxa = outras > 0 ? ` mais a taxa de entrega (R$ ${outras.toFixed(2)})` : "";
+    throw new ErroFiscal(`Valor da venda (R$ ${Number(valorNota).toFixed(2)}) maior que a soma dos itens (R$ ${somaItens.toFixed(2)})${comTaxa}`, { definitivo: true });
   }
   const descontos = ratearDesconto(itens, desconto);
+  const despesas = ratearAcrescimo(itens, outras);
 
   const nfce = {
     cnpj_emitente: String(cfg.cnpj || "").replace(/\D/g, ""),
@@ -139,6 +171,7 @@ export function montarNfce({ cfg, itens, valorNota, pagamentos, cpf, nome, entre
         cofins_situacao_tributaria: String(cfg.cofinsCst || "49"),
       };
       if (descontos[i] > 0) item.valor_desconto = descontos[i];
+      if (despesas[i] > 0) item.valor_outras_despesas = despesas[i];
       const cest = String(it.cest || "").replace(/\D/g, "");
       if (cest) item.cest = cest;
       return item;

@@ -51,8 +51,13 @@ const chaveVenda = (v) => String(v?._id || v?.id || "");
 // sem entregueEm, conta pelo horario em que foi feito.
 function momentoEntrega(p) { return new Date(p.entregueEm || p.horario); }
 // O bot nao pergunta a forma de pagamento; o caixa marca no cartao do pedido.
-const FORMAS_DELIVERY = [["pix", "🟢 Pix"], ["cartao", "💳 Cartão"], ["dinheiro", "💵 Dinheiro"]];
-const rotuloForma = k => (FORMAS_DELIVERY.find(([f]) => f === k) || [])[1] || "";
+// Credito e debito vao separados na nota fiscal (contadora, 27/11/2026). Para o
+// caixa os dois continuam sendo "cartao": o servidor grava pagamento "cartao"
+// e a modalidade no campo cartao.
+const FORMAS_DELIVERY = [["pix", "🟢 Pix"], ["credito", "💳 Crédito"], ["debito", "💳 Débito"], ["dinheiro", "💵 Dinheiro"]];
+// Pedido antigo marcado so como "cartao" (antes da separacao) continua aparecendo
+const formaDoPedido = p => (p?.pagamento === "cartao" ? (p.cartao || "cartao") : (p?.pagamento || ""));
+const rotuloForma = k => (k === "cartao" ? "💳 Cartão" : (FORMAS_DELIVERY.find(([f]) => f === k) || [])[1] || "");
 
 const DEFAULT_CONFIG = {
   nomeEstabelecimento: "Império dos Espetos e Grill",
@@ -808,11 +813,14 @@ function CorrigirVenda({ venda, onPronto, onCancelar }) {
   const [gorjeta, setGorjeta] = useState(Number(venda.gorjeta) > 0 ? mascaraMoeda(String(Math.round(Number(venda.gorjeta) * 100))) : "");
   const jaEraMisto = (venda.pagamentos || []).length > 1;
   const [dividido, setDividido] = useState(jaEraMisto);
-  const [formaUnica, setFormaUnica] = useState(jaEraMisto ? "pix" : (venda.pagamento || "dinheiro"));
+  const [formaUnica, setFormaUnica] = useState(jaEraMisto ? "pix"
+    : venda.pagamento === "cartao" ? chaveFormaPag(venda.pagamentos?.[0] || { tipo: "cartao" })
+      : (venda.pagamento || "dinheiro"));
   const [valores, setValores] = useState(() => {
-    const v = { pix: "", cartao: "", dinheiro: "" };
+    const v = { pix: "", credito: "", debito: "", dinheiro: "" };
     for (const p of venda.pagamentos || []) {
-      if (v[p.tipo] !== undefined) v[p.tipo] = mascaraMoeda(String(Math.round(Number(p.valor) * 100)));
+      const k = chaveFormaPag(p);
+      if (v[k] !== undefined) v[k] = mascaraMoeda(String(Math.round(Number(p.valor) * 100)));
     }
     return v;
   });
@@ -843,7 +851,7 @@ function CorrigirVenda({ venda, onPronto, onCancelar }) {
           desconto: vDesc, descontoTipo: vDesc > 0 ? "valor" : "", descontoInfo: vDesc > 0 ? "corrigido no caixa" : "",
           gorjeta: vGorj, gorjetaTipo: vGorj > 0 ? "valor" : "", gorjetaInfo: vGorj > 0 ? "corrigido no caixa" : "",
           total,
-          pagamentos: listaPag,
+          pagamentos: listaPag.map(normalizarFormaPag),
           motivo: motivo.trim(),
         }),
       });
@@ -1466,10 +1474,10 @@ function FiscalConfig() {
       {/* Como os pagamentos e impostos vao para a nota */}
       <div style={{ borderTop: "1px solid #f0f0f0", paddingTop: 12 }}>
         <div style={{ fontSize: 12, fontWeight: 700, color: "#666", marginBottom: 4 }}>Pagamentos e PIS/COFINS na nota</div>
-        <div style={{ fontSize: 11, color: "#888", marginBottom: 8 }}>O painel registra só "Cartão" e "Pix". Diga aqui como declarar. Confirme com o contador.</div>
+        <div style={{ fontSize: 11, color: "#888", marginBottom: 8 }}>Crédito e débito vão separados, como o caixa marcou. "Cartão" abaixo vale só para venda antiga, registrada antes da separação, e o Pix não diz se é estático ou dinâmico. Confirme com o contador.</div>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           <div style={{ flex: 1, minWidth: 140 }}>
-            <div style={lbl}>Cartão</div>
+            <div style={lbl}>Cartão sem crédito/débito</div>
             <select value={cfg.cartaoCodigo || "03"} onChange={e => set("cartaoCodigo", e.target.value)} style={inp}>
               <option value="03">03 - Crédito</option>
               <option value="04">04 - Débito</option>
@@ -1500,7 +1508,7 @@ function FiscalConfig() {
       {/* CSC */}
       <div style={{ borderTop: "1px solid #f0f0f0", paddingTop: 12 }}>
         <div style={{ fontSize: 12, fontWeight: 700, color: "#666", marginBottom: 8 }}>
-          CSC (gerado no portal da SEFAZ){cfg.provedor === "focusnfe" && <span style={{ fontWeight: 500, color: "#1d4ed8" }}> — na Focus NFe vai no painel deles</span>}
+          CSC (gerado no portal da SEFAZ){cfg.provedor === "focusnfe" && <span style={{ fontWeight: 500, color: "#1d4ed8" }}> — na Focus NFe vai no painel deles, junto com a série e o próximo número</span>}
           {cfg.provedor === "sefapr" && <span style={{ fontWeight: 500, color: "#1d4ed8" }}> — o do ambiente escolhido acima ({cfg.ambiente === "producao" ? "produção" : "homologação"})</span>}
         </div>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
@@ -1514,10 +1522,14 @@ function FiscalConfig() {
             {/* A SEFA-PR só aceita até 6 dígitos; o 1º teste foi com 46672345 (o começo do CNPJ) */}
             {cfg.cscId && !/^\d{1,6}$/.test(String(cfg.cscId).trim()) && <div style={{ fontSize: 11, color: "#b91c1c", marginTop: 3 }}>O ID tem até 6 dígitos (ex.: 1 ou 000001), na mesma linha do CSC no portal. Não é o CNPJ.</div>}
           </div>
-          <div style={{ flex: 1, minWidth: 70 }}>
-            <div style={lbl}>Serie</div>
-            <input type="number" value={cfg.serie || 1} onChange={e => set("serie", e.target.value)} style={inp} />
-          </div>
+          {/* Na Focus a numeração é dela: série e próximo número ficam no cadastro
+              da empresa lá. Este campo só vale na emissão direta. */}
+          {cfg.provedor !== "focusnfe" && (
+            <div style={{ flex: 1, minWidth: 70 }}>
+              <div style={lbl}>Serie</div>
+              <input type="number" value={cfg.serie || 1} onChange={e => set("serie", e.target.value)} style={inp} />
+            </div>
+          )}
           {cfg.provedor === "sefapr" && (
             <div style={{ flex: 1, minWidth: 110 }}>
               <div style={lbl}>Próximo nº da nota</div>
@@ -6637,7 +6649,7 @@ function Relatorios({ pedidos, taxaEntrega = TAXA_ENTREGA_PADRAO, faturadoSalao 
                     </div>
                     <div style={{ textAlign: "right" }}>
                       <div style={{ fontWeight: 800, fontSize: 16, color: "#7b1a0a" }}>{fmtBR(v.total)}</div>
-                      <div style={{ fontSize: 11, color: "#888" }}>{v.pagamento === "pix" ? "🟢 Pix" : v.pagamento === "cartao" ? "💳 Cartão" : v.pagamento === "misto" ? "🔀 Misto" : "💵 Dinheiro"}</div>
+                      <div style={{ fontSize: 11, color: "#888" }}>{v.pagamento === "pix" ? "🟢 Pix" : v.pagamento === "cartao" ? "💳 " + nomeDoPagamento(v.pagamentos?.[0] || { tipo: "cartao" }) : v.pagamento === "misto" ? "🔀 Misto" : "💵 Dinheiro"}</div>
                       {Number(v.gorjeta) > 0 && <div style={{ fontSize: 10.5, color: "#10b981", fontWeight: 700 }}>🙏 + {fmtBR(Number(v.gorjeta))} gorjeta</div>}
                       <BadgeNota status={v.notaFiscalStatus} />
                     </div>
@@ -7097,7 +7109,7 @@ function PedidoCard({ pedido, onStatus, onPagamento, expanded, onToggle, atualiz
         <div style={{ textAlign: "right", flexShrink: 0 }}>
           <div style={{ fontWeight: 700, fontSize: 15, color: editMode ? T.blue : T.wine }}>{fmtBR(editMode ? editTotal : total)}</div>
           <div style={{ fontSize: 11, color: T.gray, marginTop: 1 }}>⏱️ {pedido.tempoPreparo || "—"}min</div>
-          {pedido.pagamento && <div style={{ fontSize: 11, color: T.gray, marginTop: 1 }}>{rotuloForma(pedido.pagamento)}</div>}
+          {pedido.pagamento && <div style={{ fontSize: 11, color: T.gray, marginTop: 1 }}>{rotuloForma(formaDoPedido(pedido))}</div>}
         </div>
         <div style={{ color: T.grayL, fontSize: 16, flexShrink: 0 }}>{expanded ? "▴" : "▾"}</div>
       </div>
@@ -7195,7 +7207,7 @@ function PedidoCard({ pedido, onStatus, onPagamento, expanded, onToggle, atualiz
             <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", marginTop: 10, fontSize: 12, color: T.gray }}>
               <span style={{ fontWeight: 600 }}>💰 Pagamento:</span>
               {FORMAS_DELIVERY.map(([k, l]) => {
-                const ativo = pedido.pagamento === k;
+                const ativo = formaDoPedido(pedido) === k;
                 return (
                   <button key={k} onClick={() => onPagamento && onPagamento(pedido.id, ativo ? "" : k)} disabled={atualizando || !onPagamento}
                     style={{ background: ativo ? T.wine : T.white, color: ativo ? T.white : T.dark, border: `1.5px solid ${ativo ? T.wine : T.grayL}`, borderRadius: 20, padding: "4px 10px", fontSize: 12, fontWeight: 600, cursor: "pointer", fontFamily: "'DM Sans',sans-serif" }}>
@@ -7204,6 +7216,7 @@ function PedidoCard({ pedido, onStatus, onPagamento, expanded, onToggle, atualiz
                 );
               })}
               {!pedido.pagamento && <span style={{ fontSize: 11, color: T.amber }}>sem forma informada</span>}
+              {formaDoPedido(pedido) === "cartao" && <span style={{ fontSize: 11, color: T.amber }}>cartão sem crédito/débito: marque para a nota</span>}
             </div>
           )}
         </div>
@@ -7444,14 +7457,31 @@ function ordenarCardapio(lista, ordemCats = [], grupoDe = (c) => c) {
   return [...lista].sort((a, b) => (idx(a.cat || a.categoria) - idx(b.cat || b.categoria)) || compNome(a, b));
 }
 
-const FORMAS_PAG = [["pix","🟢 Pix"],["cartao","💳 Cartão"],["dinheiro","💵 Dinheiro"]];
-const NOME_PAG = { pix: "Pix", cartao: "Cartão", dinheiro: "Dinheiro", misto: "Misto" };
+// Credito e debito sao botoes separados porque vao separados na nota fiscal.
+// No caixa e nos relatorios os dois somam como "cartao" (normalizarFormaPag).
+const FORMAS_PAG = [["pix","🟢 Pix"],["credito","💳 Crédito"],["debito","💳 Débito"],["dinheiro","💵 Dinheiro"]];
+const NOME_PAG = { pix: "Pix", cartao: "Cartão", credito: "Crédito", debito: "Débito", dinheiro: "Dinheiro", misto: "Misto" };
+const MODALIDADES_CARTAO = ["credito", "debito"];
+
+// { tipo: "credito" } -> { tipo: "cartao", cartao: "credito" }, igual ao servidor
+function normalizarFormaPag(p) {
+  return MODALIDADES_CARTAO.includes(p?.tipo) ? { ...p, tipo: "cartao", cartao: p.tipo } : p;
+}
+// Botao/linha que representa o pagamento gravado. Cartao antigo, sem
+// modalidade, abre como credito (e como a nota declarava ate entao).
+function chaveFormaPag(p) {
+  return p?.tipo === "cartao" ? (MODALIDADES_CARTAO.includes(p.cartao) ? p.cartao : "credito") : p?.tipo;
+}
+function nomeDoPagamento(p) {
+  if (p?.tipo === "cartao" && MODALIDADES_CARTAO.includes(p.cartao)) return NOME_PAG[p.cartao];
+  return NOME_PAG[p?.tipo] || p?.tipo || "";
+}
 
 // Texto para recibo e mensagem: "Pix" ou "Pix R$ 30,00 + Dinheiro R$ 20,00"
 function descrevePagamento(pagamentos, pagamentoSimples) {
   if (!Array.isArray(pagamentos) || pagamentos.length === 0) return NOME_PAG[pagamentoSimples] || pagamentoSimples || "";
-  if (pagamentos.length === 1) return NOME_PAG[pagamentos[0].tipo] || pagamentos[0].tipo;
-  return pagamentos.map(p => `${NOME_PAG[p.tipo] || p.tipo} ${fmtR(p.valor)}`).join(" + ");
+  if (pagamentos.length === 1) return nomeDoPagamento(pagamentos[0]);
+  return pagamentos.map(p => `${nomeDoPagamento(p)} ${fmtR(p.valor)}`).join(" + ");
 }
 // O faturamento nasce escondido: a tela do caixa fica de frente para o salao e
 // quem passa ve o numero. O olhinho mostra ate a proxima recarga — a escolha
@@ -7964,7 +7994,7 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
     if (!win) return;
     const linhas = (venda.itens || []).map(it => `<div class="l"><span>${it.qty||1}x ${it.nome}</span><span>${fmtBR((((it.qty||1)*(it.preco||0))))}</span></div>`).join("");
     const pagos = Array.isArray(venda.pagamentos) && venda.pagamentos.length
-      ? venda.pagamentos.map(pg => `<div class="l"><span>${({pix:"Pix",cartao:"Cartão",dinheiro:"Dinheiro"})[pg.tipo]||pg.tipo}</span><span>${fmtBR((Number(pg.valor)||0))}</span></div>`).join("")
+      ? venda.pagamentos.map(pg => `<div class="l"><span>${nomeDoPagamento(pg)}</span><span>${fmtBR((Number(pg.valor)||0))}</span></div>`).join("")
       : `<div class="l"><span>Pagamento</span><span>${venda.pagamentoTexto || venda.pagamento || ""}</span></div>`;
     win.document.write(`<!DOCTYPE html><html><head><title>Comprovante Mesa ${venda.mesa}</title><style>
       body{font-family:'Courier New',monospace;padding:20px;max-width:320px;margin:0 auto}
@@ -8131,9 +8161,11 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
   // Campos de pagamento do registro. Aceita a lista nova e cai no modo antigo
   // (uma forma so) quando ninguem passa nada.
   function resumoPagamento(pagamentos, total) {
-    const lista = Array.isArray(pagamentos) && pagamentos.length
+    // Credito/debito viram "cartao" com a modalidade ao lado, como o servidor
+    // grava. Sem isso o cartao sumia da soma por forma ate a proxima leitura.
+    const lista = (Array.isArray(pagamentos) && pagamentos.length
       ? pagamentos
-      : [{ tipo: pagSalao, valor: parseFloat((Number(total)||0).toFixed(2)) }];
+      : [{ tipo: pagSalao, valor: parseFloat((Number(total)||0).toFixed(2)) }]).map(normalizarFormaPag);
     return {
       pagamento: lista.length === 1 ? lista[0].tipo : "misto",
       pagamentos: lista,
@@ -10564,14 +10596,17 @@ export default function PainelPedidos({ abrirSalao, onSair, garcomLogado }) {
   const updatePagamento = async (id, pagamento) => {
     setAtualizando(prev => ({ ...prev, [id]: true }));
     try {
-      const r = await authFetch(BACKEND_URL + "/pedidos/" + id + "/pagamento", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pagamento }) });
+      // Credito/debito vao como "cartao" + modalidade: o servidor antigo, que so
+      // conhece "cartao", continua aceitando enquanto o novo nao sobe
+      const corpo = ["credito", "debito"].includes(pagamento) ? { pagamento: "cartao", cartao: pagamento } : { pagamento };
+      const r = await authFetch(BACKEND_URL + "/pedidos/" + id + "/pagamento", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(corpo) });
       if (!r.ok) {
         const err = await r.json().catch(() => ({}));
         alert("❌ Erro ao marcar pagamento: " + (err.erro || `código ${r.status}`));
         return;
       }
       const at = await r.json();
-      setPedidos(prev => prev.map(p => p.id === id ? { ...p, pagamento: at.pagamento } : p));
+      setPedidos(prev => prev.map(p => p.id === id ? { ...p, pagamento: at.pagamento, cartao: at.cartao || "" } : p));
     } catch {
       alert("❌ Erro de conexão ao marcar pagamento. Tente novamente.");
     } finally {

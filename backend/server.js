@@ -150,6 +150,9 @@ const PedidoSchema = new mongoose.Schema({
   // e o caixa, no cartao do pedido. Sem isso o Pix do delivery ficava fora
   // da soma por forma de pagamento no fechamento.
   pagamento: { type: String, default: "" },   // "", pix, cartao ou dinheiro
+  // Cartao: credito ou debito, que vao separados na nota fiscal (contadora,
+  // 27/11/2026). Vazio em pedido antigo, de antes da separacao.
+  cartao:    { type: String, default: "" },
   // Quando virou "entregue". E isso que decide em que caixa o pedido entra:
   // pedido feito antes do "Fechar caixa" e entregue depois vai para o proximo.
   entregueEm: Date,
@@ -319,6 +322,9 @@ const VendaSalaoSchema = new mongoose.Schema({
   pagamentos: {
     type: [{
       tipo:  { type: String, enum: ["pix", "cartao", "dinheiro"], required: true },
+      // So no cartao: credito ou debito. Nos totais do caixa os dois somam
+      // juntos como "cartao"; a separacao e para a nota fiscal.
+      cartao: { type: String, enum: ["", "credito", "debito"], default: "" },
       valor: { type: Number, required: true, min: 0 },
       _id: false,
     }],
@@ -371,6 +377,8 @@ const NotaFiscalSchema = new mongoose.Schema({
   cpfCliente:   { type: String, default: "" },  // opcional: "CPF na nota"
   nomeCliente:  { type: String, default: "" },
   itens:        { type: Array, default: [] },   // snapshot fiscal do que foi enviado
+  // Taxa de entrega: nao e mercadoria, vai na nota como "outras despesas"
+  outrasDespesas: { type: Number, default: 0, min: 0 },
 
   // Retorno do provedor
   refExterna:   { type: String, default: null },  // id usado na API fiscal (idempotencia)
@@ -1734,13 +1742,14 @@ app.patch("/pedidos/:id/status", authMiddleware(["dono"]), async (req, res) => {
 // Vazio desmarca. So isso leva o pedido para a soma por forma no fechamento.
 app.patch("/pedidos/:id/pagamento", authMiddleware(["dono"]), async (req, res) => {
   const { id } = req.params;
-  const pagamento = String(req.body?.pagamento ?? "");
-  if (pagamento !== "" && !FORMAS_PAGAMENTO.includes(pagamento)) {
-    return res.status(400).json({ erro: "Forma de pagamento invalida: " + pagamento });
+  const pedida = String(req.body?.pagamento ?? "");
+  const forma = pedida === "" ? { tipo: "", cartao: "" } : lerFormaPagamento(pedida, req.body?.cartao);
+  if (!forma) {
+    return res.status(400).json({ erro: "Forma de pagamento invalida: " + pedida });
   }
   if (!mongoPronto()) return res.status(503).json({ erro: "Banco de dados indisponivel" });
   try {
-    const atualizado = await PedidoDB.findOneAndUpdate({ id }, { pagamento }, { new: true }).lean();
+    const atualizado = await PedidoDB.findOneAndUpdate({ id }, { pagamento: forma.tipo, cartao: forma.cartao }, { new: true }).lean();
     if (!atualizado) return res.status(404).json({ erro: "Pedido não encontrado" });
     res.json(atualizado);
   } catch (e) {
@@ -2221,6 +2230,19 @@ function normalizarGorjeta(body) {
 }
 
 const FORMAS_PAGAMENTO = ["pix", "cartao", "dinheiro"];
+// Credito e debito vao separados na nota fiscal (contadora, 27/11/2026). Para
+// o caixa os dois continuam sendo "cartao", entao a forma gravada segue
+// "cartao" e a modalidade vai ao lado. O painel manda "credito"/"debito".
+const MODALIDADES_CARTAO = ["credito", "debito"];
+
+// "credito" -> { tipo: "cartao", cartao: "credito" }; forma invalida -> null.
+// "cartao" sem modalidade continua valendo (pedido e venda antigos).
+function lerFormaPagamento(tipo, cartao) {
+  if (MODALIDADES_CARTAO.includes(tipo)) return { tipo: "cartao", cartao: tipo };
+  if (tipo === "cartao") return { tipo: "cartao", cartao: MODALIDADES_CARTAO.includes(cartao) ? cartao : "" };
+  if (FORMAS_PAGAMENTO.includes(tipo)) return { tipo, cartao: "" };
+  return null;
+}
 
 // Aceita o formato antigo (pagamento: "pix") e o novo (pagamentos: [{tipo, valor}]).
 // Devolve { pagamento, pagamentos } ou { erro }.
@@ -2231,16 +2253,18 @@ function normalizarPagamento(body) {
   const lista = Array.isArray(body.pagamentos) ? body.pagamentos : null;
 
   if (!lista || !lista.length) {
-    if (!FORMAS_PAGAMENTO.includes(body.pagamento)) return { erro: "Forma de pagamento invalida" };
-    return { pagamento: body.pagamento, pagamentos: [{ tipo: body.pagamento, valor: parseFloat(total.toFixed(2)) }] };
+    const forma = lerFormaPagamento(body.pagamento, body.cartao);
+    if (!forma) return { erro: "Forma de pagamento invalida" };
+    return { pagamento: forma.tipo, pagamentos: [{ ...forma, valor: parseFloat(total.toFixed(2)) }] };
   }
 
   const limpa = [];
   for (const p of lista) {
-    if (!FORMAS_PAGAMENTO.includes(p?.tipo)) return { erro: "Forma de pagamento invalida: " + p?.tipo };
+    const forma = lerFormaPagamento(p?.tipo, p?.cartao);
+    if (!forma) return { erro: "Forma de pagamento invalida: " + p?.tipo };
     const v = Number(p.valor);
     if (!Number.isFinite(v) || v <= 0) return { erro: "Valor invalido no pagamento em " + p.tipo };
-    limpa.push({ tipo: p.tipo, valor: parseFloat(v.toFixed(2)) });
+    limpa.push({ ...forma, valor: parseFloat(v.toFixed(2)) });
   }
 
   // Tolerancia de 2 centavos: divisao por 3 nao fecha exato
@@ -2255,10 +2279,10 @@ function normalizarPagamento(body) {
     return { erro: "A soma dos pagamentos (R$ " + soma.toFixed(2) + ") nao bate com o valor a pagar (" + detalhe + ")" };
   }
 
-  // Dois lancamentos na mesma forma viram um
+  // Dois lancamentos na mesma forma viram um (credito e debito nao se juntam)
   const agrupado = [];
   for (const p of limpa) {
-    const ex = agrupado.find(x => x.tipo === p.tipo);
+    const ex = agrupado.find(x => x.tipo === p.tipo && x.cartao === p.cartao);
     if (ex) ex.valor = parseFloat((ex.valor + p.valor).toFixed(2));
     else agrupado.push({ ...p });
   }
@@ -4619,6 +4643,29 @@ function montarItensFiscais(itens, cfg) {
   });
 }
 
+// Taxa de entrega não é mercadoria: na nota vai como "outras despesas"
+// (contadora, 27/11/2026), não como produto. No salão ela entra na comanda
+// como o item TAXA, da categoria ENTREGA do cardápio.
+function ehTaxaDeEntrega(it) {
+  const doCardapio = CARDAPIO.find(c => it?.id !== undefined && c.id === it.id);
+  const categoria = String(doCardapio?.categoria || it?.categoria || "").trim().toUpperCase();
+  return categoria === "ENTREGA" || /^taxa\b/i.test(String(it?.nomeBase || it?.nome || "").trim());
+}
+
+// Separa os produtos da taxa de entrega. No delivery a taxa não é item: está
+// no total do pedido (subtotal + taxa - desconto).
+function separarTaxaDeEntrega(itens, pedido = null) {
+  const lista = Array.isArray(itens) ? itens : [];
+  const valorItem = (it) => (Number(it.qty) || 1) * (Number(it.preco) || 0);
+  const produtos = lista.filter(it => !ehTaxaDeEntrega(it));
+  let taxa = lista.filter(ehTaxaDeEntrega).reduce((s, it) => s + valorItem(it), 0);
+  if (pedido) {
+    const subtotal = Number(pedido.subtotal) > 0 ? Number(pedido.subtotal) : lista.reduce((s, it) => s + valorItem(it), 0);
+    taxa += Math.max(0, (Number(pedido.total) || 0) - subtotal + (Number(pedido.desconto) || 0));
+  }
+  return { produtos, outrasDespesas: parseFloat(taxa.toFixed(2)) };
+}
+
 // Confere se todo item tem o mínimo fiscal antes de tentar emitir
 function validarItensFiscais(itensFiscais) {
   const erros = [];
@@ -4947,14 +4994,17 @@ app.post("/fiscal/sugestoes/aplicar", authMiddleware(["dono"]), async (req, res)
 // de XML, assinatura, transmissão e contingência.
 // O adaptador concreto é implementado quando o provedor for escolhido —
 // endpoint, headers e formato do payload saem da documentação de cada um.
-async function emitirNoProvedor(cfg, { nota, itens, pagamentos, entrega }) {
+async function emitirNoProvedor(cfg, { nota, itens, pagamentos, entrega, outrasDespesas = 0 }) {
   switch (cfg.provedor) {
     case "sefapr":
+      // A emissão direta não monta o vOutro. Ela só voltaria a ser usada com um
+      // CNPJ fornecedor; até lá, recusa em vez de mandar a taxa errada.
+      if (outrasDespesas > 0) throw new sefapr.ErroFiscal("Taxa de entrega (outras despesas) ainda não existe na emissão direta pela SEFA-PR. Use a Focus NFe.", { definitivo: true });
       return emitirDiretoSefaPr(cfg, { nota, itens, pagamentos, entrega });
     case "focusnfe": {
       const nfce = focus.montarNfce({
         cfg, itens, valorNota: nota.valorTotal, pagamentos,
-        cpf: nota.cpfCliente, nome: nota.nomeCliente, entrega,
+        cpf: nota.cpfCliente, nome: nota.nomeCliente, entrega, outrasDespesas,
       });
       return focus.emitir(cfg, nota.refExterna, nfce);
     }
@@ -5078,11 +5128,13 @@ async function emitirUmaNota({ vendaId, pedidoId, cpfCliente, cfg, usuario }) {
     return { http: 500, corpo: { erro: "Erro ao carregar a venda" } };
   }
 
-  const itensFiscais = montarItensFiscais(itens, cfg);
-  // ATENCAO ao plugar o provedor: quando a comanda teve desconto, a soma dos
-  // itens (subtotal) e MAIOR que valorTotal. O XML da NFC-e precisa levar isso
-  // em vDesc (rateado por item ou no total), senao a SEFAZ rejeita por
-  // divergencia entre o somatorio dos itens e o valor da nota.
+  // A taxa de entrega sai dos produtos e vai em "outras despesas". O desconto
+  // da comanda o adaptador acha pela diferenca: produtos + taxa - valor da venda.
+  const { produtos, outrasDespesas } = separarTaxaDeEntrega(itens, vendaId ? null : origem);
+  if (!produtos.length) {
+    return { http: 400, corpo: { erro: "A venda so tem a taxa de entrega. A nota precisa de pelo menos um produto." } };
+  }
+  const itensFiscais = montarItensFiscais(produtos, cfg);
   const errosItens = validarItensFiscais(itensFiscais);
   if (errosItens.length) {
     return { http: 400, corpo: { erro: "Itens sem dados fiscais. Preencha no cardapio ou defina um padrao.", detalhes: errosItens } };
@@ -5096,7 +5148,7 @@ async function emitirUmaNota({ vendaId, pedidoId, cpfCliente, cfg, usuario }) {
   // Pagamentos como a NFC-e precisa (sem gorjeta; o adaptador ajusta)
   const pagamentos = vendaId
     ? (Array.isArray(origem.pagamentos) && origem.pagamentos.length ? origem.pagamentos : [{ tipo: origem.pagamento, valor: origem.total }])
-    : (origem.pagamento ? [{ tipo: origem.pagamento, valor: origem.total }] : []);
+    : (origem.pagamento ? [{ tipo: origem.pagamento, cartao: origem.cartao || "", valor: origem.total }] : []);
   if (!pagamentos.length) {
     return { http: 400, corpo: { erro: "Marque a forma de pagamento do pedido antes de emitir a nota." } };
   }
@@ -5114,6 +5166,7 @@ async function emitirUmaNota({ vendaId, pedidoId, cpfCliente, cfg, usuario }) {
       cpfCliente: cpfLimpo,
       nomeCliente,
       itens: itensFiscais,
+      outrasDespesas,
       refExterna: focus.refDaNota(notaId),   // so letras e numeros (exigencia da Focus)
       emitidoPor: usuario || "",
     });
@@ -5126,7 +5179,7 @@ async function emitirUmaNota({ vendaId, pedidoId, cpfCliente, cfg, usuario }) {
   }
 
   try {
-    const r = await emitirNoProvedor(cfg, { nota, itens: itensFiscais, pagamentos, entrega: !vendaId });
+    const r = await emitirNoProvedor(cfg, { nota, itens: itensFiscais, pagamentos, entrega: !vendaId, outrasDespesas });
     await registrarAutorizada(nota, r);
     return { http: 200, corpo: { ok: true, notaId: nota._id, ...r } };
   } catch (e) {

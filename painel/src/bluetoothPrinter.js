@@ -597,11 +597,13 @@ class ImpressoraBT {
       cmds.push(BOLD_ON, texto(`A PAGAR R$ ${dinheiro((Number(total)||0) + Number(gorjeta))}`), NL, BOLD_OFF);
     }
     // Comanda dividida: cada forma sai na sua linha, com o valor que coube
-    const nomePg = { pix:"PIX", cartao:"Cartao", dinheiro:"Dinheiro", misto:"Misto" };
+    const nomePg = { pix:"PIX", cartao:"Cartao", credito:"Credito", debito:"Debito", dinheiro:"Dinheiro", misto:"Misto" };
+    // Cartao gravado como { tipo: "cartao", cartao: "debito" } sai como "Debito"
+    const nomeDe = (pg) => (pg.tipo === "cartao" && nomePg[pg.cartao]) || nomePg[pg.tipo] || pg.tipo;
     if (Array.isArray(pagamentos) && pagamentos.length > 1) {
       cmds.push(ALIGN_LEFT, NL, texto("Pagamento:"), NL);
       for (const pg of pagamentos) {
-        cmds.push(texto(`  ${nomePg[pg.tipo] || pg.tipo}  R$ ${dinheiro(Number(pg.valor)||0)}`), NL);
+        cmds.push(texto(`  ${nomeDe(pg)}  R$ ${dinheiro(Number(pg.valor)||0)}`), NL);
       }
     } else if (pagamentoTexto || pagamento) {
       const pgNome = pagamentoTexto || nomePg[pagamento] || pagamento;

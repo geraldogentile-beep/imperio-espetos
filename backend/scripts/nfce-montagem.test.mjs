@@ -1,6 +1,6 @@
 // Contas da NFC-e sem rede nem banco: rateio do desconto e pagamentos.
 //   node scripts/nfce-montagem.test.mjs
-import { ratearDesconto, montarFormasPagamento, montarNfce, dataEmissaoBrasilia, refDaNota } from "../fiscal/focusnfe.js";
+import { ratearDesconto, ratearAcrescimo, montarFormasPagamento, montarNfce, dataEmissaoBrasilia, refDaNota } from "../fiscal/focusnfe.js";
 
 let falhas = 0;
 const ok = (c, m) => { console.log((c ? "  OK   " : "  FALHA") + "  " + m); if (!c) falhas++; };
@@ -28,6 +28,12 @@ console.log("\n=== pagamentos: gorjeta sai, soma bate com a nota ===");
   ok(exato.length === 1 && exato[0].valor_pagamento === 45 && exato[0].forma_pagamento === "20", "pix exato fica igual");
   const deb = montarFormasPagamento([{ tipo: "cartao", valor: 10 }], 10, { ...cfg, cartaoCodigo: "04" });
   ok(deb[0].forma_pagamento === "04" && deb[0].tipo_integracao === "2", "cartao configurado como debito");
+  const marcadoDeb = montarFormasPagamento([{ tipo: "cartao", cartao: "debito", valor: 10 }], 10, cfg);
+  ok(marcadoDeb[0].forma_pagamento === "04" && marcadoDeb[0].tipo_integracao === "2", "cartao marcado como debito sai 04 mesmo com a config em credito");
+  const marcadoCred = montarFormasPagamento([{ tipo: "cartao", cartao: "credito", valor: 10 }], 10, { ...cfg, cartaoCodigo: "04" });
+  ok(marcadoCred[0].forma_pagamento === "03", "cartao marcado como credito sai 03 mesmo com a config em debito");
+  const dois = montarFormasPagamento([{ tipo: "cartao", cartao: "credito", valor: 20 }, { tipo: "cartao", cartao: "debito", valor: 15 }], 35, cfg);
+  ok(dois.map(f => f.forma_pagamento).join(",") === "03,04", `credito e debito na mesma venda ficam separados: ${JSON.stringify(dois)}`);
   const pixDin = montarFormasPagamento([{ tipo: "pix", valor: 10 }], 10, { ...cfg, pixCodigo: "17" });
   ok(pixDin[0].forma_pagamento === "17" && pixDin[0].tipo_integracao === "2", "pix dinamico leva grupo de integracao");
   let lancou = false; try { montarFormasPagamento([{ tipo: "pix", valor: 40 }], 45, cfg); } catch { lancou = true; }
@@ -50,6 +56,31 @@ console.log("\n=== montagem completa ===");
   ok(e.presenca_comprador === "4" && !e.items.some(i => i.valor_desconto), "delivery = entrega em domicilio, sem desconto");
   let lancou = false; try { montarNfce({ cfg, itens, valorNota: 50, pagamentos: [{ tipo: "pix", valor: 50 }] }); } catch { lancou = true; }
   ok(lancou, "venda maior que os itens e recusada");
+}
+
+console.log("\n=== taxa de entrega em outras despesas ===");
+{
+  const itens = [
+    { codigo: 1, nome: "Alcatra", quantidade: 3, valorUnitario: 9, valorTotal: 27, ncm: "16025000", cfop: "5101", csosn: "102", origem: "0", unidade: "UN" },
+    { codigo: 7, nome: "Cerveja lata", quantidade: 2, valorUnitario: 8, valorTotal: 16, ncm: "22030000", cfop: "5405", csosn: "500", cest: "0302103", origem: "0", unidade: "UN" },
+  ];
+  const outrasDe = (n) => soma(n.items.map(i => i.valor_outras_despesas || 0));
+  const descDe = (n) => soma(n.items.map(i => i.valor_desconto || 0));
+  // 43 de produtos + 5 de taxa = 48
+  const a = montarNfce({ cfg, itens, valorNota: 48, pagamentos: [{ tipo: "pix", valor: 48 }], entrega: true, outrasDespesas: 5 });
+  ok(outrasDe(a) === 500 && descDe(a) === 0, `taxa de R$ 5 rateada em outras despesas, sem desconto (${a.items.map(i => i.valor_outras_despesas).join(" + ")})`);
+  ok(a.items.every(i => i.descricao !== "TAXA"), "a taxa nao vira produto");
+  // cupom de R$ 3: 43 - 3 + 5 = 45
+  const b = montarNfce({ cfg, itens, valorNota: 45, pagamentos: [{ tipo: "pix", valor: 45 }], entrega: true, outrasDespesas: 5 });
+  ok(outrasDe(b) === 500 && descDe(b) === 300, `com cupom: desconto R$ ${descDe(b) / 100} e taxa R$ ${outrasDe(b) / 100} separados`);
+  // taxa maior que o unico item barato
+  const c = montarNfce({ cfg, itens: [{ ...itens[0], quantidade: 1, valorUnitario: 1, valorTotal: 1 }], valorNota: 6, pagamentos: [{ tipo: "dinheiro", valor: 6 }], outrasDespesas: 5 });
+  ok(outrasDe(c) === 500, "taxa maior que o item cabe no item");
+  // tres itens iguais e taxa que nao divide exato
+  const r = ratearAcrescimo([{ valorTotal: 10 }, { valorTotal: 10 }, { valorTotal: 10 }], 5);
+  ok(soma(r) === 500, `R$ 5 em 3 itens fecha no centavo: ${r.join(" + ")}`);
+  let lancou = false; try { montarNfce({ cfg, itens, valorNota: 49, pagamentos: [{ tipo: "pix", valor: 49 }], outrasDespesas: 5 }); } catch { lancou = true; }
+  ok(lancou, "venda maior que produtos + taxa e recusada");
 }
 
 console.log("\n=== data e referencia ===");

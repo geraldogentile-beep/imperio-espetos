@@ -165,6 +165,71 @@ console.log("\n=== 8) cancelamento ===");
   ok(sim.status === "cancelado", "e cancelada no provedor");
 }
 
+// Pega a nota no simulador pelo id dela no nosso sistema
+const corpoNoSimulador = async (notaId) => {
+  const lista = (await api("GET", "/notas")).corpo;
+  const nota = (lista.notas || lista).find(n => String(n._id) === String(notaId));
+  return { nota, sim: nota ? await noSimulador(nota.refExterna) : null };
+};
+const somaCampo = (items, campo) => items.reduce((s, i) => s + cent(i[campo] || 0), 0);
+
+console.log("\n=== 10) comanda com TAXA de entrega, paga no debito ===");
+{
+  // 2x9 de espeto + TAXA 5 = 23. A taxa nao e produto: vai em outras despesas.
+  const v = await venda([{ id: 1, nome: "Alcatra", qty: 2, preco: 9 }, { id: 973, nome: "TAXA ", qty: 1, preco: 5 }], {
+    subtotal: 23, total: 23, pagamento: "misto", pagamentos: [{ tipo: "debito", valor: 23 }],
+  });
+  ok(v.pagamentos?.[0]?.tipo === "cartao" && v.pagamentos?.[0]?.cartao === "debito" && v.pagamento === "cartao",
+    `venda gravada como cartao/debito (${JSON.stringify(v.pagamentos)})`);
+  const r = await api("POST", "/notas/emitir", { vendaId: v._id });
+  ok(r.status === 200, `autorizada (HTTP ${r.status}) ${r.corpo.erro || ""} ${JSON.stringify(r.corpo.detalhes || "")}`);
+  const { nota, sim } = await corpoNoSimulador(r.corpo.notaId);
+  ok(sim.corpo.items.length === 1 && !sim.corpo.items.some(i => /TAXA/i.test(i.descricao)), "so o espeto vira item da nota");
+  ok(somaCampo(sim.corpo.items, "valor_outras_despesas") === 500 && somaCampo(sim.corpo.items, "valor_desconto") === 0, "R$ 5 em outras despesas, sem desconto");
+  ok(sim.corpo.formas_pagamento.length === 1 && sim.corpo.formas_pagamento[0].forma_pagamento === "04", `debito 04 (${JSON.stringify(sim.corpo.formas_pagamento)})`);
+  ok(nota.outrasDespesas === 5, `nota registrada com outras despesas R$ ${nota.outrasDespesas}`);
+}
+
+console.log("\n=== 11) comanda dividida em credito e debito ===");
+{
+  const v = await venda([{ id: 1, nome: "Alcatra", qty: 4, preco: 9 }], {
+    subtotal: 36, total: 36, pagamento: "misto", pagamentos: [{ tipo: "credito", valor: 20 }, { tipo: "debito", valor: 16 }],
+  });
+  ok(v.pagamento === "misto" && v.pagamentos.length === 2, `credito e debito nao se juntam (${JSON.stringify(v.pagamentos)})`);
+  const r = await api("POST", "/notas/emitir", { vendaId: v._id });
+  const { sim } = await corpoNoSimulador(r.corpo.notaId);
+  const codigos = sim.corpo.formas_pagamento.map(f => f.forma_pagamento + ":" + f.valor_pagamento).sort().join(",");
+  ok(codigos === "03:20,04:16", `nota com 03 R$ 20 e 04 R$ 16 (${codigos})`);
+}
+
+console.log("\n=== 12) delivery: taxa no total do pedido, credito marcado no cartao do pedido ===");
+{
+  const mongoose = (await import("mongoose")).default;
+  await mongoose.connect(process.env.MONGO_URI);
+  const id = "T" + Date.now().toString().slice(-6);
+  // 3x9 = 27; cupom de R$ 2; taxa 5 -> total 30
+  await mongoose.connection.db.collection("pedidos").insertOne({
+    id, cliente: "Teste", endereco: "Rua Teste, 1", telefone: "5543999999999",
+    itens: [{ id: 1, nome: "Alcatra", qty: 3, preco: 9 }], subtotal: 27, desconto: 2, cupom: "TESTE", total: 30,
+    status: "entregue", horario: new Date(), pagamento: "", estoqueBaixado: true,
+  });
+  await mongoose.disconnect();
+
+  const invalida = await api("PATCH", `/pedidos/${id}/pagamento`, { pagamento: "boleto" });
+  ok(invalida.status === 400, `forma invalida recusada (HTTP ${invalida.status})`);
+  const m = await api("PATCH", `/pedidos/${id}/pagamento`, { pagamento: "credito" });
+  ok(m.status === 200 && m.corpo.pagamento === "cartao" && m.corpo.cartao === "credito", `pedido marcado cartao/credito (${m.corpo.pagamento}/${m.corpo.cartao})`);
+  const r = await api("POST", "/notas/emitir", { pedidoId: id });
+  ok(r.status === 200, `autorizada (HTTP ${r.status}) ${r.corpo.erro || ""} ${JSON.stringify(r.corpo.detalhes || "")}`);
+  const { sim } = await corpoNoSimulador(r.corpo.notaId);
+  ok(sim.corpo.presenca_comprador === "4", "entrega em domicilio");
+  ok(somaCampo(sim.corpo.items, "valor_outras_despesas") === 500 && somaCampo(sim.corpo.items, "valor_desconto") === 200,
+    `taxa R$ 5 em outras despesas e cupom R$ 2 em desconto (${somaCampo(sim.corpo.items, "valor_outras_despesas") / 100} / ${somaCampo(sim.corpo.items, "valor_desconto") / 100})`);
+  ok(sim.corpo.formas_pagamento[0].forma_pagamento === "03" && cent(sim.corpo.formas_pagamento[0].valor_pagamento) === 3000, `credito 03 de R$ 30 (${JSON.stringify(sim.corpo.formas_pagamento)})`);
+  const desm = await api("PATCH", `/pedidos/${id}/pagamento`, { pagamento: "" });
+  ok(desm.status === 200 && desm.corpo.pagamento === "" && desm.corpo.cartao === "", "desmarcar limpa a modalidade");
+}
+
 console.log("\n=== 9) pedido de delivery sem forma de pagamento marcada ===");
 {
   const r = await api("POST", "/notas/emitir", { pedidoId: "NAOEXISTE" });
