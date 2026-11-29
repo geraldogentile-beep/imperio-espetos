@@ -7403,6 +7403,140 @@ function chaveItem(it) { return String(it?.id) + "|" + (it?.variacao || ""); }
 // ("sem salada") é outra linha, para a cozinha saber qual unidade é qual.
 // Conta, resumo e pagamento continuam somando pelo chaveItem.
 function chaveLinha(it) { return chaveItem(it) + "|" + String(it?.nota || "").trim().toLowerCase(); }
+
+// ── Dois aparelhos na mesma mesa (o servidor respondeu 409) ──────
+// Antes, o aparelho que chegava por ultimo jogava fora o que tinha lancado
+// e ficava com a versao do servidor. A rodada ja tinha saido na cozinha e
+// sumia da conta ("pedido nao aparece", 27 e 28/11/2026). Agora junta tres
+// versoes da mesa:
+//   base   = o que este aparelho sabia que estava no servidor
+//   local  = como a mesa esta aqui, com o que ainda nao foi enviado
+//   remota = como o servidor esta agora, com o que o outro aparelho fez
+// Em cada pedaco ganha quem mudou em relacao a base. Se os dois mudaram,
+// nada se perde: rodada nova dos dois lados fica, e a quantidade pendente
+// soma as duas mudancas. Se a remota ja tem o que foi feito aqui (o envio
+// chegou mas a resposta se perdeu), nada duplica.
+const CAMPOS_DA_MESA = ["status", "garcom", "obs", "abertura", "solicitadoPor", "solicitadoEm"];
+function mesclarMesa(base, local, remota) {
+  const igual = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+  // Tres vias de um valor: quem mudou ganha; os dois mudaram, fica o daqui
+  const tresVias = (b, l, r) => (igual(l, b) ? r : igual(r, b) ? l : l);
+  const B = base || {}, L = local || {}, R = remota || {};
+  const comandas = (m) => (Array.isArray(m?.subComandas) ? m.subComandas : []);
+  const porId = (lista) => new Map((lista || []).map(x => [x.id, x]));
+  const qtdNaLista = (lista, k) => (lista || []).filter(x => chaveLinha(x) === k).reduce((s, x) => s + (Number(x.qty) || 1), 0);
+  // "2x Alcatra + 1x Coca" independente da ordem: para achar pedido repetido
+  const assinatura = (itens) => JSON.stringify(Object.entries((itens || []).reduce((acc, x) => {
+    const k = chaveLinha(x); acc[k] = (acc[k] || 0) + (Number(x.qty) || 1); return acc;
+  }, {})).sort());
+
+  // Itens ainda nao enviados: tres vias na quantidade de cada linha
+  function mesclarItens(bi = [], li = [], ri = []) {
+    const chaves = [...new Set([...(ri || []), ...(li || [])].map(chaveLinha))];
+    const saida = [];
+    for (const k of chaves) {
+      const b = qtdNaLista(bi, k), l = qtdNaLista(li, k), r = qtdNaLista(ri, k);
+      const q = l === b ? r : r === b ? l : l === r ? l : Math.max(0, r + (l - b));
+      if (q <= 0) continue;
+      const modelo = (l !== b ? li : ri).find(x => chaveLinha(x) === k) || (li || []).find(x => chaveLinha(x) === k) || (ri || []).find(x => chaveLinha(x) === k);
+      saida.push({ ...modelo, qty: q });
+    }
+    return saida;
+  }
+
+  // Rodadas: cada uma tem id proprio
+  function mesclarRodadas(bc, lc, rc) {
+    const br = bc?.rodadas || [], lr = lc?.rodadas || [], rr = rc?.rodadas || [];
+    const mb = porId(br), ml = porId(lr), mr = porId(rr);
+    const saida = [];
+    for (const r of rr) {
+      const b = mb.get(r.id), l = ml.get(r.id);
+      if (!b) { saida.push(r); continue; }                  // nova do outro aparelho (ou eco da daqui)
+      if (!l) { if (!igual(r, b)) saida.push(r); continue; } // apagada aqui: sai, se ninguem mexeu nela la
+      saida.push(tresVias(b, l, r));
+    }
+    // O mesmo pendente mandado a cozinha nos dois aparelhos ao mesmo tempo
+    // vira uma rodada so (a conta nao pode cobrar duas vezes)
+    const pendenteDaBase = assinatura(bc?.itens);
+    const novasDeLa = rr.filter(r => !mb.has(r.id) && !ml.has(r.id)).map(r => assinatura(r.itens));
+    for (const l of lr) {
+      // Estava na base e saiu do servidor: foi paga ou trocada de mesa la. Nao volta.
+      if (mr.has(l.id) || mb.has(l.id)) continue;
+      const sig = assinatura(l.itens);
+      const repetida = (bc?.itens || []).length && sig === pendenteDaBase && novasDeLa.includes(sig);
+      if (!repetida) saida.push(l);
+    }
+    return saida;
+  }
+
+  function mesclarComanda(b, l, r) {
+    return {
+      ...r,
+      label: tresVias(b?.label, l.label, r.label),
+      cliente: tresVias(b?.cliente ?? "", l.cliente ?? "", r.cliente ?? ""),
+      itens: mesclarItens(b?.itens, l.itens, r.itens),
+      rodadas: mesclarRodadas(b, l, r),
+    };
+  }
+
+  const scB = porId(comandas(B)), scL = porId(comandas(L)), scR = porId(comandas(R));
+  const saida = [];
+  const renomear = [];
+  for (const r of comandas(R)) {
+    const b = scB.get(r.id), l = scL.get(r.id);
+    if (!l) {
+      if (b && igual(r, b)) continue;   // removida aqui e ninguem mexeu nela la
+      saida.push(r);                    // nova la, ou mexida la depois que saiu daqui
+      continue;
+    }
+    // Os dois aparelhos criaram uma "Comanda N" ao mesmo tempo, para pessoas
+    // diferentes: a daqui ganha outro numero em vez de virar uma comanda so
+    const ambasNovas = !b;
+    const nadaEmComum = !(l.rodadas || []).some(x => (r.rodadas || []).some(y => y.id === x.id));
+    const clientesDiferentes = String(l.cliente || "").trim() && String(r.cliente || "").trim()
+      && String(l.cliente).trim().toLowerCase() !== String(r.cliente).trim().toLowerCase();
+    if (ambasNovas && nadaEmComum && clientesDiferentes) { saida.push(r); renomear.push(l); continue; }
+    saida.push(mesclarComanda(b, l, r));
+  }
+  for (const l of comandas(L)) {
+    if (scR.has(l.id)) continue;
+    const b = scB.get(l.id);
+    if (!b) { saida.push(l); continue; }   // comanda nova daqui
+    // Saiu do servidor (paga ou trocada de mesa em outro aparelho): volta so
+    // o que foi lancado aqui depois disso
+    const rodadasNovas = (l.rodadas || []).filter(x => !(b.rodadas || []).some(y => y.id === x.id));
+    const itens = mesclarItens(b.itens, l.itens, []);
+    if (rodadasNovas.length || itens.length) saida.push({ ...l, itens, rodadas: rodadasNovas });
+  }
+  for (const l of renomear) {
+    const id = Math.max(0, ...saida.map(s => Number(s.id) || 0)) + 1;
+    saida.push({ ...l, id, label: /^Comanda \d+$/.test(l.label || "") ? `Comanda ${id}` : l.label });
+  }
+
+  const mesa = { ...R, ...(L.tipo ? { tipo: L.tipo, nome: L.nome, icon: L.icon } : {}), id: L.id ?? R.id };
+  for (const c of CAMPOS_DA_MESA) mesa[c] = tresVias(B[c], L[c], R[c]);
+  mesa.subComandas = saida.length ? saida : [{ id: 1, label: "Comanda 1", cliente: "", itens: [], rodadas: [] }];
+  const temAlgo = mesa.subComandas.some(s => (s.itens || []).length || (s.rodadas || []).length);
+  if (temAlgo && (!mesa.status || mesa.status === "livre")) {
+    mesa.status = "ocupada";
+    mesa.abertura = mesa.abertura || L.abertura || R.abertura || new Date().toISOString();
+    mesa.garcom = mesa.garcom || L.garcom || R.garcom || "";
+  }
+  return mesa;
+}
+// fim mesclarMesa
+
+// Envio e consulta das mesas com prazo. Sem prazo, um pedido que nunca
+// responde (internet caiu sem erro) prendia a fila de envio do aparelho.
+const PRAZO_SYNC_MS = 10000;
+// Depois disso sem conseguir sincronizar, a tela avisa
+const ALERTA_SYNC_MS = 20000;
+async function fetchComPrazo(url, opts = {}, ms = PRAZO_SYNC_MS) {
+  const ctl = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const t = ctl ? setTimeout(() => ctl.abort(), ms) : null;
+  try { return await authFetch(url, ctl ? { ...opts, signal: ctl.signal } : opts); }
+  finally { if (t) clearTimeout(t); }
+}
 const NOTAS_RAPIDAS = ["sem salada", "sem cebola", "sem vinagrete", "sem molho", "bem passado", "mal passado", "sem sal"];
 
 // Soma linhas iguais (mesmo item e mesma variacao) numa lista so
@@ -10330,16 +10464,22 @@ export default function PainelPedidos({ abrirSalao, onSair, garcomLogado }) {
     });
   }, []);
 
+  // Saude da sincronizacao, para o aviso na tela (ver SaudeSyncMesas)
+  const ultimoPullOk  = useRef(Date.now());
+  const ultimoEnvioOk = useRef(Date.now());
+  const pendenteDesde = useRef(null);
+
   // Puxa o salão do servidor
   useEffect(() => {
     let vivo = true;
     async function puxar() {
       try {
-        const r = await authFetch(BACKEND_URL + "/mesas");
+        const r = await fetchComPrazo(BACKEND_URL + "/mesas", {}, PRAZO_SYNC_MS);
         if (!r.ok || !vivo) return;
         const d = await r.json();
         aplicarMesasDoServidor(d.mesas);
         syncMesasPronto.current = true;
+        ultimoPullOk.current = Date.now();
       } catch { /* sem rede: segue com o que tem em memoria */ }
     }
     puxar();
@@ -10369,24 +10509,40 @@ export default function PainelPedidos({ abrirSalao, onSair, garcomLogado }) {
           sujasMesa.current.delete(id);
           enviandoMesa.current.add(id);
           try {
-            const r = await authFetch(BACKEND_URL + "/mesas/" + id, {
+            // Com prazo: um envio que trava (a internet cai sem dar erro)
+            // segurava a fila inteira deste aparelho. A mesa 16 de 28/11 ficou
+            // 35 min so no aparelho que lancou, sem aparecer nos outros.
+            const r = await fetchComPrazo(BACKEND_URL + "/mesas/" + id, {
               method: "PUT", headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ dados: mesa, versao: versaoMesa.current[id] }),
-            });
+            }, PRAZO_SYNC_MS);
             const d = await r.json().catch(() => ({}));
 
             if (r.status === 409) {
-              // Outro aparelho passou na frente: o servidor manda
+              // Outro aparelho passou na frente. Antes a versao do servidor
+              // substituia a daqui e o que foi lancado aqui sumia; agora junta.
+              const base = (() => { try { return JSON.parse(enviadoMesa.current[id] || "null"); } catch { return null; } })();
               versaoMesa.current[id] = d.versao;
+              ultimoEnvioOk.current = Date.now();   // o servidor respondeu: a conexao esta viva
               if (d.dados) {
+                const remota = migrarMesa(d.dados);
+                const agoraAqui = mesasRef.current.find(m => m.id === id) || mesa;
+                const juntada = migrarMesa(mesclarMesa(base, agoraAqui, remota));
                 enviadoMesa.current[id] = JSON.stringify(d.dados);
-                setMesasSalao(prev => prev.map(x => x.id === id ? migrarMesa(d.dados) : x));
-                setConflitoMesa({ mesa: id, porQuem: d.porQuem || "outro aparelho" });
+                const mudouAlgo = JSON.stringify(juntada) !== JSON.stringify(remota);
+                mesasRef.current = mesasRef.current.map(x => x.id === id ? juntada : x);
+                setMesasSalao(prev => prev.map(x => x.id === id ? juntada : x));
+                // O que foi lancado aqui volta para a fila, agora sobre a versao nova
+                if (mudouAlgo) sujasMesa.current.add(id);
+                setConflitoMesa({ mesa: id, porQuem: d.porQuem || "outro aparelho", juntou: mudouAlgo });
                 setTimeout(() => setConflitoMesa(null), 6000);
+              } else {
+                sujasMesa.current.add(id);   // sem o estado do servidor: tenta de novo
               }
             } else if (r.ok) {
               versaoMesa.current[id] = d.versao;
               enviadoMesa.current[id] = atual;
+              ultimoEnvioOk.current = Date.now();
             } else {
               sujasMesa.current.add(id);   // erro do servidor: tenta de novo
             }
@@ -10400,6 +10556,27 @@ export default function PainelPedidos({ abrirSalao, onSair, garcomLogado }) {
 
     const t = setInterval(empurrar, 1200);
     return () => { vivo = false; clearInterval(t); };
+  }, []);
+
+  // Aviso fixo quando este aparelho nao consegue falar com o servidor: o que
+  // se lanca aqui nao aparece nos outros. Confere a cada 2 s, sem re-render
+  // se nada mudou.
+  const [saudeSync, setSaudeSync] = useState(null);   // null | { tipo, desde }
+  useEffect(() => {
+    const t = setInterval(() => {
+      const agora = Date.now();
+      const temPendente = sujasMesa.current.size > 0 || enviandoMesa.current.size > 0;
+      if (!temPendente) pendenteDesde.current = null;
+      else if (!pendenteDesde.current) pendenteDesde.current = agora;
+      let novo = null;
+      if (pendenteDesde.current && agora - pendenteDesde.current > ALERTA_SYNC_MS && agora - ultimoEnvioOk.current > ALERTA_SYNC_MS) {
+        novo = { tipo: "envio", desde: Math.max(pendenteDesde.current, ultimoEnvioOk.current) };
+      } else if (agora - ultimoPullOk.current > ALERTA_SYNC_MS + 10000) {
+        novo = { tipo: "recebimento", desde: ultimoPullOk.current };
+      }
+      setSaudeSync(atual => (atual?.tipo === novo?.tipo && atual?.desde === novo?.desde ? atual : novo));
+    }, 2000);
+    return () => clearInterval(t);
   }, []);
 
   // Reconexão automática da impressora Bluetooth
@@ -10809,7 +10986,22 @@ export default function PainelPedidos({ abrirSalao, onSair, garcomLogado }) {
             borderRadius: 12, padding: "10px 16px", fontSize: 13, fontWeight: 600,
             zIndex: 9999, boxShadow: "0 4px 20px rgba(0,0,0,0.15)", maxWidth: "92vw", textAlign: "center",
           }}>
-            ⚠️ Mesa {conflitoMesa.mesa} foi alterada em outro aparelho — a tela foi atualizada
+            {conflitoMesa.juntou
+              ? <>🔄 {mesasSalao.find(m => m.id === conflitoMesa.mesa)?.nome || `Mesa ${conflitoMesa.mesa}`} também foi mexida em outro aparelho — juntei com o que foi lançado aqui</>
+              : <>⚠️ {mesasSalao.find(m => m.id === conflitoMesa.mesa)?.nome || `Mesa ${conflitoMesa.mesa}`} foi alterada em outro aparelho — a tela foi atualizada</>}
+          </div>
+        )}
+
+        {saudeSync && (
+          <div role="alert" style={{
+            position: "fixed", bottom: 14, left: "50%", transform: "translateX(-50%)",
+            background: "#fee2e2", border: "2px solid #dc2626", color: "#7f1d1d",
+            borderRadius: 12, padding: "10px 16px", fontSize: 13, fontWeight: 700, lineHeight: 1.4,
+            zIndex: 9998, boxShadow: "0 4px 20px rgba(0,0,0,0.2)", maxWidth: "92vw", textAlign: "center",
+          }}>
+            {saudeSync.tipo === "envio"
+              ? <>⚠️ Este aparelho não está conseguindo enviar as mesas ao servidor desde {new Date(saudeSync.desde).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}. O que for lançado aqui ainda não aparece nos outros aparelhos.<br /><span style={{ fontWeight: 600 }}>Confira a internet. Não recarregue a página: o que não foi enviado se perderia.</span></>
+              : <>⚠️ Sem receber as mesas do servidor desde {new Date(saudeSync.desde).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}. O que os outros aparelhos lançam pode não estar aparecendo aqui. Confira a internet.</>}
           </div>
         )}
 
