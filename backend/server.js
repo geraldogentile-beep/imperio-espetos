@@ -4680,81 +4680,82 @@ function validarItensFiscais(itensFiscais) {
 }
 
 // ── SUGESTÃO DE CLASSIFICAÇÃO FISCAL ─────────────────────────
-// Pré-preenche NCM/CFOP/CSOSN/CEST do cardápio para o contador REVISAR.
-// A regra de fundo é simples e vale para bar/espetaria no Simples:
+// Sugere NCM/CFOP/CSOSN/CEST para item NOVO do cardápio, ainda sem código.
+// Item que já tem código fica como está: o cadastro é a referência, e foi
+// conferido pela contadora (27/11/2026) e pela pesquisa no RICMS/PR (01/12/2026).
+// As regras abaixo reproduzem esse cadastro; o teste
+// scripts/fiscal-sugestoes.test.mjs confere item por item.
 //
-//   • O que a casa PRODUZ (espetos, doces, acompanhamentos, suco batido)
-//     → CFOP 5101 (venda de produção do estabelecimento) + CSOSN 102, sem CEST.
-//   • O que a casa REVENDE e já veio com ICMS retido por substituição
-//     tributária (cerveja, refrigerante, água, energético — "bebidas frias",
-//     ST ativa no PR) → CFOP 5405 + CSOSN 500, e aí o CEST é obrigatório.
+//   • O que a casa PRODUZ (espetos, porções, doces, refeições)
+//     → CFOP 5101 + CSOSN 102, sem CEST.
+//   • O que a casa REVENDE sem substituição tributária no PR (água, balas,
+//     chiclete, pão de mel) → CFOP 5102 + CSOSN 102, sem CEST.
+//   • O que a casa REVENDE com ICMS já retido por ST (cerveja, refrigerante,
+//     energético, suco néctar, ice, trufa) → CFOP 5405 + CSOSN 500 + CEST.
 //
-// Fontes: Protocolo ICMS 11/91 (bebidas frias), tabela CEST segmento 03 com a
-// redação vigente desde 01/06/2021, TIPI/NCM capítulos 16, 19, 22.
 // Isso é uma SUGESTÃO. Quem assina a responsabilidade é o contador.
 
 const CONFIANCA = { ALTA: "alta", MEDIA: "media", BAIXA: "baixa" };
 
 // Produção própria: nada de ST, nada de CEST.
 const PROPRIA = { cfop: "5101", csosn: "102", cest: "", origem: "0", unidade: "UN" };
-// Revenda de bebida fria com ICMS já retido lá atrás.
+// Revenda sem substituição tributária.
+const REVENDA = { cfop: "5102", csosn: "102", cest: "", origem: "0", unidade: "UN" };
+// Revenda com ICMS já retido lá atrás (substituição tributária).
 const REVENDA_ST = { cfop: "5405", csosn: "500", origem: "0", unidade: "UN" };
 
 // A primeira regra que casar vence — ordem importa.
 // "Heineken Zero" precisa vir antes de "Heineken", "lata" antes do genérico.
 const REGRAS_FISCAIS = [
-  // ── BEBIDA "ICE" (revenda) ──
-  // Fica na aba Cervejas por praticidade, mas nao e cerveja: NCM e CEST
-  // saem de outro grupo. Deixado sem CEST de proposito — a emissao recusa
-  // ate o contador informar, em vez de mandar classificacao errada.
+  // ── BEBIDA "ICE" (revenda com ST) ──
+  // Fica na aba Cervejas por praticidade, mas não é cerveja.
   {
-    quando: (n, c) => c === "cervejas" && /ice|smirnoff|vodka/.test(n),
-    fiscal: { ...REVENDA_ST, ncm: "22089000", cest: "" },
-    confianca: CONFIANCA.BAIXA,
-    nota: "Bebida ice nao e cerveja — entra em bebidas alcoolicas (NCM 2208). Peca ao contador o NCM exato e o CEST; sem o CEST a emissao e recusada de proposito.",
+    quando: (n, c) => c === "cervejas" && /\bice\b|smirnoff|vodka/.test(n),
+    fiscal: { ...REVENDA_ST, ncm: "22089000", cest: "0200300" },
+    confianca: CONFIANCA.ALTA,
+    nota: "Bebida ice não é cerveja: NCM 2208.90.00 e CEST 02.003.00 (contadora, 27/11/2026).",
   },
 
   // ── CERVEJAS E CHOPP (revenda com ST) ──
   {
+    quando: (n, c) => c === "cervejas" && /(zero|sem alcool)/.test(n) && /lata/.test(n),
+    fiscal: { ...REVENDA_ST, ncm: "22029100", cest: "0302203" },
+    confianca: CONFIANCA.ALTA,
+    nota: "Cerveja sem álcool em lata: NCM 2202.91.00, CEST 03.022.03 (contadora, 27/11/2026).",
+  },
+  {
     quando: (n, c) => c === "cervejas" && /(zero|sem alcool)/.test(n),
     fiscal: { ...REVENDA_ST, ncm: "22029100", cest: "0302201" },
     confianca: CONFIANCA.ALTA,
-    nota: "Cerveja SEM ÁLCOOL tem NCM próprio (2202.91.00), diferente da cerveja comum. CEST de garrafa de vidro descartável.",
+    nota: "Cerveja sem álcool long neck: NCM 2202.91.00, CEST 03.022.01 (contadora, 27/11/2026).",
   },
   {
     quando: (n, c) => c === "cervejas" && /(chopp?|chope).*vinho|vinho.*(chopp?|chope)/.test(n),
     fiscal: { ...REVENDA_ST, ncm: "22030000", cest: "0302300" },
-    confianca: CONFIANCA.BAIXA,
-    nota: "A casa informou que esse item saiu do cardápio (a confirmar). Se saiu mesmo, desative em Cardápio em vez de classificar. Se voltar e levar vinho de verdade na mistura, sai da classificação de chope.",
+    confianca: CONFIANCA.MEDIA,
+    nota: "Como o Chopp Vinho cadastrado (CEST 03.023.00). Se levar vinho de verdade na mistura, sai da classificação de chope.",
   },
   {
     quando: (n, c) => c === "cervejas" && /chopp?|chope/.test(n),
-    fiscal: { ...REVENDA_ST, ncm: "22030000", cest: "0302300" },
-    confianca: CONFIANCA.ALTA,
-    nota: "CEST 03.023.00 = chope.",
+    fiscal: { ...REVENDA_ST, ncm: "22030000", cest: "0302104" },
+    confianca: CONFIANCA.MEDIA,
+    nota: "Como o Chopp Pilsen cadastrado (CEST 03.021.04). O Chopp Vinho está com 03.023.00: confirmar com a contadora qual dos dois vale para chope.",
   },
   {
-    quando: (n, c) => c === "cervejas" && /lata/.test(n),
+    quando: (n, c) => c === "cervejas" && (/lata/.test(n) || (/antarctica/.test(n) && !/long neck|garrafa/.test(n))),
     fiscal: { ...REVENDA_ST, ncm: "22030000", cest: "0302103" },
     confianca: CONFIANCA.ALTA,
-    nota: "CEST 03.021.03 = cerveja em lata (redação vigente desde 01/06/2021).",
+    nota: "CEST 03.021.03 = cerveja em lata. A Antarctica da casa é a de lata.",
   },
   {
     quando: (n, c) => c === "cervejas",
     fiscal: { ...REVENDA_ST, ncm: "22030000", cest: "0302101" },
     confianca: CONFIANCA.ALTA,
-    nota: "CEST 03.021.01 = cerveja em garrafa de vidro descartável (long neck).",
+    nota: "CEST 03.021.01, o mesmo das long neck cadastradas (Sol, Heineken, Michelob).",
   },
 
   // ── REFRIGERANTES (revenda com ST) ──
-  // Zero/diet nao levam acucar adicionado, entao mudam de NCM (2202.99.00).
-  // O CEST e o mesmo: a tabela do segmento 03 aceita os dois NCMs.
-  {
-    quando: (n, c) => c === "refrigerantes" && /zero|diet|light|sem acucar/.test(n) && /lata/.test(n),
-    fiscal: { ...REVENDA_ST, ncm: "22029900", cest: "0301002" },
-    confianca: CONFIANCA.ALTA,
-    nota: "Refrigerante zero em lata: NCM 2202.99.00 (sem acucar adicionado), CEST 03.010.02.",
-  },
+  // Zero também fica em 2202.10.00 (leva adoçante), como no cadastro.
   {
     quando: (n, c) => c === "refrigerantes" && /lata/.test(n),
     fiscal: { ...REVENDA_ST, ncm: "22021000", cest: "0301002" },
@@ -4762,16 +4763,10 @@ const REGRAS_FISCAIS = [
     nota: "CEST 03.010.02 = refrigerante em lata.",
   },
   {
-    quando: (n, c) => c === "refrigerantes" && /zero|diet|light|sem acucar/.test(n),
-    fiscal: { ...REVENDA_ST, ncm: "22029900", cest: "0301001" },
-    confianca: CONFIANCA.ALTA,
-    nota: "Refrigerante zero em PET: NCM 2202.99.00 (sem acucar adicionado), CEST 03.010.01.",
-  },
-  {
     quando: (n, c) => c === "refrigerantes",
     fiscal: { ...REVENDA_ST, ncm: "22021000", cest: "0301001" },
     confianca: CONFIANCA.ALTA,
-    nota: "CEST 03.010.01 = refrigerante em embalagem PET (garrafa de 1L e 2L).",
+    nota: "CEST 03.010.01 = refrigerante em garrafa (PET de 600ml, 1L e 2L, e o 1L de vidro, como no cadastro).",
   },
 
   // ── ENERGÉTICO (revenda com ST) ──
@@ -4779,26 +4774,39 @@ const REGRAS_FISCAIS = [
     quando: (n, c) => c === "energetico" || /monster|red bull|energetic/.test(n),
     fiscal: { ...REVENDA_ST, ncm: "22029900", cest: "0301300" },
     confianca: CONFIANCA.ALTA,
-    nota: "CEST 03.013.00 = bebida energética em lata.",
+    nota: "CEST 03.013.00 = bebida energética.",
   },
 
-  // ── ÁGUA (revenda com ST) ──
+  // ── ÁGUA (revenda SEM ST) ──
   {
     quando: (n, c) => c === "agua" || /^agua /.test(n),
-    fiscal: { ...REVENDA_ST, ncm: "22011000", cest: "0300500" },
+    fiscal: { ...REVENDA, ncm: "22011000" },
     confianca: CONFIANCA.MEDIA,
-    nota: "Embalagem plástica confirmada pela casa. 03.005.00 vale até 500ml — se a garrafa for maior, o CEST passa a 03.005.04.",
+    nota: "Água mineral saiu da substituição tributária no PR em 05/2020: revenda sem ST, sem CEST (pesquisa de 01/12/2026; falta a contadora confirmar).",
   },
 
-  // ── SUCO (preparado na casa) ──
+  // ── SUCO PRONTO (revenda com ST) ──
   {
     quando: (n, c) => c === "suco" || /suco/.test(n),
-    fiscal: { ...PROPRIA, ncm: "22029900" },
+    fiscal: { ...REVENDA_ST, ncm: "22029900", cest: "1711200" },
     confianca: CONFIANCA.ALTA,
-    nota: "Batido na hora (confirmado pela casa): produção própria, sem ST. 2202.99.00 = bebida não alcoólica preparada.",
+    nota: "Suco pronto, comprado (néctar ou bebida de fruta): ST com CEST 17.112.00. Suco integral (100% fruta, NCM 2009) não tem ST desde 02/2025, e suco batido na casa é produção própria (5101).",
   },
 
   // ── ESPETOS: o NCM segue a carne ──
+  // Tulipa e coração vêm antes de "frango", que também está no nome.
+  {
+    quando: (n) => /tulipa/.test(n),
+    fiscal: { ...PROPRIA, ncm: "02071413" },
+    confianca: CONFIANCA.MEDIA,
+    nota: "Como a Tulipa cadastrada: NCM 0207.14.13 (pedaço de frango).",
+  },
+  {
+    quando: (n) => /coracao|coracaozinho/.test(n),
+    fiscal: { ...PROPRIA, ncm: "02071433" },
+    confianca: CONFIANCA.MEDIA,
+    nota: "Como o Coraçãozinho cadastrado: NCM 0207.14.33 (miúdo de frango).",
+  },
   {
     quando: (n) => /alcatra|picanha|mignon|maminha|contra ?file|fraldinha/.test(n),
     fiscal: { ...PROPRIA, ncm: "16025000" },
@@ -4806,10 +4814,10 @@ const REGRAS_FISCAIS = [
     nota: "1602.50.00 = preparações de carne bovina.",
   },
   {
-    quando: (n) => /frango|tulipa|coracao|coracaozinho|galinha|sambiquira/.test(n),
+    quando: (n) => /frango|galinha|sambiquira/.test(n),
     fiscal: { ...PROPRIA, ncm: "16023290" },
     confianca: CONFIANCA.ALTA,
-    nota: "1602.32.90 = preparações de galos/galinhas, cozidas. (1602.32.10 é só para carne crua.)",
+    nota: "1602.32.90 = preparações de galos/galinhas, cozidas.",
   },
   {
     quando: (n) => /linguica|calabresa|salsicha/.test(n),
@@ -4832,14 +4840,16 @@ const REGRAS_FISCAIS = [
   {
     quando: (n) => /kafta|kibe|churrasco grego/.test(n),
     fiscal: { ...PROPRIA, ncm: "16025000" },
-    confianca: CONFIANCA.BAIXA,
-    nota: "Assumi base bovina. Se for mistura de carnes (bovina + suína, por exemplo), o contador pode preferir 1602.90.00.",
-  },
-  {
-    quando: (n, c) => /queijo/.test(n) && !/romeu/.test(n) && c !== "doces",
-    fiscal: { ...PROPRIA, ncm: "04061010" },
     confianca: CONFIANCA.MEDIA,
-    nota: "0406.10.10 = queijo fresco (coalho).",
+    nota: "Base bovina, como a Kafta cadastrada. Se for mistura de carnes, o contador pode preferir 1602.90.00.",
+  },
+  // ── PÃES: antes do queijo ("Pão de alho com queijo" é pão) ──
+  // "Pão de mel" vem antes de "pão", que é o pão de alho feito na casa.
+  {
+    quando: (n) => /pao de mel/.test(n),
+    fiscal: { ...REVENDA, ncm: "19052090" },
+    confianca: CONFIANCA.MEDIA,
+    nota: "Pão de mel comprado pronto: NCM 1905.20.90 (pão de especiarias), sem ST desde 2019 (pesquisa de 01/12/2026; falta a contadora confirmar).",
   },
   {
     quando: (n) => /pao de alho|pao/.test(n),
@@ -4848,24 +4858,56 @@ const REGRAS_FISCAIS = [
     nota: "1905.90.90 = outros produtos de padaria.",
   },
   {
-    quando: (n) => /chocolate|trufa/.test(n),
-    fiscal: { ...PROPRIA, ncm: "18069000" },
+    quando: (n, c) => c === "doces" && /queijo/.test(n) && !/romeu/.test(n),
+    fiscal: { ...PROPRIA, ncm: "04069030" },
     confianca: CONFIANCA.MEDIA,
-    nota: "1806.90.00 = preparações com chocolate.",
+    nota: "Como o Queijo com doce de leite cadastrado: NCM 0406.90.30.",
+  },
+  {
+    quando: (n, c) => /queijo/.test(n) && !/romeu/.test(n) && c !== "doces",
+    fiscal: { ...PROPRIA, ncm: "04061010" },
+    confianca: CONFIANCA.MEDIA,
+    nota: "0406.10.10 = queijo fresco (coalho).",
   },
 
-  // ── BALAS E CHICLES (revenda, nao producao propria) ──
+  // ── PORÇÕES (produção própria) ──
   {
-    quando: (n) => /trident|chiclete|goma de mascar/.test(n),
-    fiscal: { cfop: "5102", csosn: "102", cest: "", origem: "0", unidade: "UN", ncm: "17041000" },
-    confianca: CONFIANCA.BAIXA,
-    nota: "Goma de mascar comprada pronta: revenda (CFOP 5102), NCM 1704.10.00. Confirmar com o contador se tem ST no PR — se tiver, vira CFOP 5405 + CSOSN 500 + CEST.",
+    quando: (n) => /arroz/.test(n),
+    fiscal: { ...PROPRIA, ncm: "10063021" },
+    confianca: CONFIANCA.MEDIA,
+    nota: "Como a Porção de arroz cadastrada: NCM 1006.30.21.",
   },
   {
-    quando: (n) => /halls|mentos|bala|drops|pastilha/.test(n),
-    fiscal: { cfop: "5102", csosn: "102", cest: "", origem: "0", unidade: "UN", ncm: "17049090" },
-    confianca: CONFIANCA.BAIXA,
-    nota: "Bala/pastilha comprada pronta: revenda (CFOP 5102), NCM 1704.90.90. Confirmar com o contador se tem ST no PR.",
+    quando: (n) => /feijao/.test(n),
+    fiscal: { ...PROPRIA, ncm: "20055100" },
+    confianca: CONFIANCA.MEDIA,
+    nota: "Como a Porção de feijão cadastrada: NCM 2005.51.00.",
+  },
+  {
+    quando: (n) => /mandioca|aipim|macaxeira/.test(n),
+    fiscal: { ...PROPRIA, ncm: "07108000" },
+    confianca: CONFIANCA.MEDIA,
+    nota: "Como a Mandioca cadastrada: NCM 0710.80.00.",
+  },
+
+  // ── GULOSEIMAS (revenda, compradas prontas) ──
+  {
+    quando: (n, c) => /trufa|bombom/.test(n) || (c === "guloseimas" && /chocolate/.test(n)),
+    fiscal: { ...REVENDA_ST, ncm: "18069000", cest: "1700900" },
+    confianca: CONFIANCA.MEDIA,
+    nota: "Trufa/bombom com cacau, comprado pronto: ST com CEST 17.009.00 (pesquisa de 01/12/2026; falta a contadora confirmar).",
+  },
+  {
+    quando: (n) => /trident|chiclete|goma de mascar/.test(n),
+    fiscal: { ...REVENDA, ncm: "21069050" },
+    confianca: CONFIANCA.MEDIA,
+    nota: "Goma de mascar sem açúcar: NCM 2106.90.50, sem ST. Chiclete com açúcar seria 1704.10.00.",
+  },
+  {
+    quando: (n) => /halls|mentos|\bbala\b|drops|pastilha/.test(n),
+    fiscal: { ...REVENDA, ncm: "17049020" },
+    confianca: CONFIANCA.MEDIA,
+    nota: "Bala sem cacau: NCM 1704.90.20, sem ST (pesquisa de 01/12/2026; falta a contadora confirmar).",
   },
 
   // ── COBERTURA POR CATEGORIA (doces, acompanhamentos, o que sobrar) ──
@@ -4873,7 +4915,7 @@ const REGRAS_FISCAIS = [
     quando: (n, c) => c === "refeicoes" || /jantinha|lanche|prato feito|refeicao/.test(n),
     fiscal: { ...PROPRIA, ncm: "21069090" },
     confianca: CONFIANCA.MEDIA,
-    nota: "Refeição montada na casa: produção própria (CFOP 5101), NCM 2106.90.90 de preparação alimentícia. Confirmar com o contador se ele prefere classificar pelo componente principal.",
+    nota: "Refeição montada na casa: produção própria (CFOP 5101), NCM 2106.90.90 de preparação alimentícia.",
   },
   {
     quando: (n, c) => ["doces", "acompanhamentos", "tradicionais", "especiais", "churrasco grego"].includes(c),
@@ -4893,7 +4935,12 @@ const SUGESTAO_PADRAO = {
 // Padrões da config: valem para item de cardápio sem fiscal próprio.
 const SUGESTAO_PADROES_CONFIG = { ncm: "21069090", cfop: "5101", csosn: "102", origem: "0", unidade: "UN" };
 
+// A taxa de entrega não é produto: vai na nota como "outras despesas" e não
+// precisa (nem deve ter) código fiscal.
+const NOTA_TAXA = "Taxa de entrega: não é produto, vai na nota como \"outras despesas\". Não precisa de código.";
+
 function sugerirFiscal(item) {
+  if (ehTaxaDeEntrega(item)) return { fiscal: null, taxa: true, confianca: CONFIANCA.ALTA, nota: NOTA_TAXA };
   const nome = normalizarTexto(item?.nome);
   const categoria = normalizarTexto(item?.categoria);
   for (const r of REGRAS_FISCAIS) {
@@ -4901,52 +4948,74 @@ function sugerirFiscal(item) {
   }
   return { fiscal: { ...SUGESTAO_PADRAO.fiscal }, confianca: SUGESTAO_PADRAO.confianca, nota: SUGESTAO_PADRAO.nota };
 }
+// fim sugerirFiscal
 
 // Formata só para leitura humana (o XML da NFC-e vai sem pontos)
-function pontuarNCM(v) { return /^\d{8}$/.test(v) ? v.slice(0, 4) + "." + v.slice(4, 6) + "." + v.slice(6) : v || ""; }
-function pontuarCEST(v) { return /^\d{7}$/.test(v) ? v.slice(0, 2) + "." + v.slice(2, 5) + "." + v.slice(5) : v || ""; }
+const soDigitos = (v) => String(v || "").replace(/\D/g, "");
+function pontuarNCM(v) { const d = soDigitos(v); return d.length === 8 ? d.slice(0, 4) + "." + d.slice(4, 6) + "." + d.slice(6) : v || ""; }
+function pontuarCEST(v) { const d = soDigitos(v); return d.length === 7 ? d.slice(0, 2) + "." + d.slice(2, 5) + "." + d.slice(5) : v || ""; }
 
 function temFiscalPreenchido(f) {
   return !!(f && f.ncm && f.cfop && f.csosn);
 }
 
-// GET /fiscal/sugestoes — tabela para conferir antes de aplicar
+// O cadastro bate com a regra? (compara só os dígitos: há NCM gravado com pontos)
+function fiscalIgual(a, b) {
+  if (!a || !b) return false;
+  return soDigitos(a.ncm) === soDigitos(b.ncm) && String(a.cfop || "") === String(b.cfop || "")
+    && String(a.csosn || "") === String(b.csosn || "") && soDigitos(a.cest) === soDigitos(b.cest);
+}
+
+// GET /fiscal/sugestoes — o que vai na nota de cada item, e a sugestão para
+// os que ainda não têm código
 app.get("/fiscal/sugestoes", authMiddleware(["dono"]), async (req, res) => {
   const itens = CARDAPIO.map(item => {
     const s = sugerirFiscal(item);
     const atual = item.fiscal || {};
+    const jaPreenchido = temFiscalPreenchido(atual);
     return {
       id: item.id,
       nome: item.nome,
       categoria: item.categoria,
       ativo: item.ativo !== false,
-      jaPreenchido: temFiscalPreenchido(atual),
+      taxa: !!s.taxa,
+      jaPreenchido,
       atual: {
         ncm: atual.ncm || "", cfop: atual.cfop || "", csosn: atual.csosn || "",
         cest: atual.cest || "", origem: atual.origem || "0", unidade: atual.unidade || "UN",
       },
-      sugerido: s.fiscal,
-      sugeridoLegivel: { ncm: pontuarNCM(s.fiscal.ncm), cest: pontuarCEST(s.fiscal.cest) },
+      atualLegivel: { ncm: pontuarNCM(atual.ncm), cest: pontuarCEST(atual.cest) },
+      // Painel antigo lê sugerido/sugeridoLegivel sem checar: nunca manda null
+      sugerido: s.fiscal || {},
+      sugeridoLegivel: { ncm: pontuarNCM(s.fiscal?.ncm), cest: pontuarCEST(s.fiscal?.cest) },
+      regraDiferente: !s.taxa && jaPreenchido && !fiscalIgual(atual, s.fiscal),
       confianca: s.confianca,
       nota: s.nota,
     };
   });
+  const produtos = itens.filter(i => !i.taxa);
 
   res.json({
     itens,
     padroesSugeridos: SUGESTAO_PADROES_CONFIG,
     resumo: {
-      total: itens.length,
-      preenchidos: itens.filter(i => i.jaPreenchido).length,
-      revisar: itens.filter(i => i.confianca !== CONFIANCA.ALTA).length,
+      total: produtos.length,
+      preenchidos: produtos.filter(i => i.jaPreenchido).length,
+      vazios: produtos.filter(i => !i.jaPreenchido).length,
+      revisar: produtos.filter(i => i.confianca !== CONFIANCA.ALTA).length,
     },
-    aviso: "Sugestao automatica baseada na legislacao geral (Simples Nacional, bebidas frias com ST no PR). O contador precisa validar antes de emitir em producao.",
+    aviso: "Os codigos cadastrados sao os que vao na nota. A sugestao automatica so preenche item que ainda nao tem codigo.",
   });
 });
 
-// POST /fiscal/sugestoes/aplicar { sobrescrever?, ids?, aplicarPadroes? }
+// POST /fiscal/sugestoes/aplicar { ids?, aplicarPadroes? }
+// Só preenche item SEM código. O antigo "Refazer todos" (sobrescrever) apagava
+// os códigos conferidos pela contadora e foi desativado.
 app.post("/fiscal/sugestoes/aplicar", authMiddleware(["dono"]), async (req, res) => {
   const { sobrescrever = false, ids = null, aplicarPadroes = true } = req.body || {};
+  if (sobrescrever) {
+    return res.status(400).json({ erro: "\"Refazer todos\" foi desativado: ele apagava os codigos conferidos pela contadora. Para mudar um item, use Cardapio -> editar item -> dados fiscais." });
+  }
   const filtroIds = Array.isArray(ids) && ids.length ? new Set(ids.map(Number)) : null;
 
   const aplicados = [];
@@ -4955,9 +5024,10 @@ app.post("/fiscal/sugestoes/aplicar", authMiddleware(["dono"]), async (req, res)
 
   for (const item of CARDAPIO) {
     if (filtroIds && !filtroIds.has(item.id)) continue;
-    if (!sobrescrever && temFiscalPreenchido(item.fiscal)) { ignorados.push(item.nome); continue; }
+    const s = sugerirFiscal(item);
+    if (s.taxa || temFiscalPreenchido(item.fiscal)) { ignorados.push(item.nome); continue; }
 
-    const { fiscal } = sugerirFiscal(item);
+    const fiscal = s.fiscal;
     item.fiscal = { ...fiscal };
     operacoes.push({ updateOne: { filter: { id: item.id }, update: { $set: { fiscal } } } });
     aplicados.push(item.nome);
@@ -4973,12 +5043,12 @@ app.post("/fiscal/sugestoes/aplicar", authMiddleware(["dono"]), async (req, res)
     }
   }
 
-  // Preenche tambem os padroes da config, se ainda estiverem vazios
+  // Preenche tambem os padroes da config, so se ainda estiverem vazios
   let padroesAplicados = false;
   if (aplicarPadroes) {
     try {
       const cfg = await getConfigFiscal();
-      if (sobrescrever || !cfg.padroes?.ncm || !cfg.padroes?.cfop || !cfg.padroes?.csosn) {
+      if (!cfg.padroes?.ncm || !cfg.padroes?.cfop || !cfg.padroes?.csosn) {
         const novo = { ...cfg, padroes: { ...SUGESTAO_PADROES_CONFIG } };
         await ConfigDB.updateOne({ chave: "fiscal" }, { valor: novo }, { upsert: true });
         padroesAplicados = true;
