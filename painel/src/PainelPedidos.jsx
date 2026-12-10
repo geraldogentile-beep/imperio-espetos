@@ -830,7 +830,9 @@ function CorrigirVenda({ venda, onPronto, onCancelar }) {
 
   const vDesc = parseMoedaGlobal(desconto);
   const vGorj = parseMoedaGlobal(gorjeta);
-  const total = parseFloat((subtotal - vDesc).toFixed(2));
+  // A cortesia não muda na correção (os itens também não)
+  const cortesia = Number(venda.cortesia) || 0;
+  const total = parseFloat((subtotal - cortesia - vDesc).toFixed(2));
   const aPagar = parseFloat((total + vGorj).toFixed(2));
 
   const listaPag = dividido
@@ -914,6 +916,7 @@ function CorrigirVenda({ venda, onPronto, onCancelar }) {
       {/* Conferência */}
       <div style={{ background: "#faf9f8", borderRadius: 10, padding: "9px 12px", fontSize: 12.5, lineHeight: 1.8 }}>
         <div style={{ display: "flex", justifyContent: "space-between", color: "#666" }}><span>Itens (não muda)</span><span>{fmtR(subtotal)}</span></div>
+        {cortesia > 0 && <div style={{ display: "flex", justifyContent: "space-between", color: "#a21caf" }}><span>🎁 Cortesia (não muda)</span><span>− {fmtR(cortesia)}</span></div>}
         {vDesc > 0 && <div style={{ display: "flex", justifyContent: "space-between", color: "#10b981" }}><span>Desconto</span><span>− {fmtR(vDesc)}</span></div>}
         <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700, color: "#7b1a0a" }}><span>Total da venda</span><span>{fmtR(total)}</span></div>
         {vGorj > 0 && <>
@@ -4461,6 +4464,8 @@ function FechamentoDia({ backendUrl, pedidos, historicoSalao, faturadoSalao, mes
   // pagamento. Sem mostrar separado, o dono ve "Pagamentos" maior que o
   // faturamento e acha que tem erro.
   const gorjetasSalao = historicoSalao.reduce((soma,v)=>soma+(Number(v.gorjeta)||0),0);
+  // Cortesia: não entrou no caixa nem é faturamento; só mostra quanto a casa deu
+  const cortesiasSalao = historicoSalao.reduce((soma,v)=>soma+(Number(v.cortesia)||0),0);
 
   // Por forma de pagamento
   const porPag = {pix:0,cartao:0,dinheiro:0};
@@ -4542,6 +4547,7 @@ function FechamentoDia({ backendUrl, pedidos, historicoSalao, faturadoSalao, mes
   ${f.porPagamento?.cartao>0?`<div class="linha"><span>💳 Cartão</span><span>${fmtBR(f.porPagamento.cartao)}</span></div>`:""}
   ${f.porPagamento?.dinheiro>0?`<div class="linha"><span>💵 Dinheiro</span><span>${fmtBR(f.porPagamento.dinheiro)}</span></div>`:""}
   ${f.deliverySemForma>0?`<div class="linha"><span>🛵 Delivery sem forma informada</span><span>${fmtBR(f.deliverySemForma)}</span></div>`:""}
+  ${f.totalCortesias>0?`<div class="linha"><span>🎁 Cortesias (não cobradas)</span><span>${fmtBR(f.totalCortesias)}</span></div>`:""}
   ${f.totalGorjetas>0?`<div class="linha"><span>🙏 Gorjetas (inclusas acima)</span><span>${fmtBR(f.totalGorjetas)}</span></div>
   <div style="font-size:10px;color:#888;margin-top:2px">Gorjeta nao e faturamento — entrou no caixa, mas nao foi venda.</div>`:""}
   ${f.porGarcom?.length>0?`
@@ -4622,6 +4628,11 @@ function FechamentoDia({ backendUrl, pedidos, historicoSalao, faturadoSalao, mes
               {porPag.cartao>0&&<div style={{display:"flex",justifyContent:"space-between",fontSize:12,padding:"3px 0"}}><span>💳 Cartão</span><span style={{fontWeight:700}}>{fmtBR(porPag.cartao)}</span></div>}
               {porPag.dinheiro>0&&<div style={{display:"flex",justifyContent:"space-between",fontSize:12,padding:"3px 0"}}><span>💵 Dinheiro</span><span style={{fontWeight:700}}>{fmtBR(porPag.dinheiro)}</span></div>}
               {deliverySemForma>0&&<div style={{display:"flex",justifyContent:"space-between",fontSize:12,padding:"3px 0",color:"#b45309"}} title="Marque a forma de pagamento no cartão do pedido, na aba Pedidos"><span>🛵 Delivery sem forma informada</span><span style={{fontWeight:700}}>{fmtBR(deliverySemForma)}</span></div>}
+              {cortesiasSalao>0&&(
+                <div style={{display:"flex",justifyContent:"space-between",fontSize:12,padding:"3px 0",marginTop:6,color:"#a21caf"}} title="Itens que a casa deu. Saíram do estoque, mas não foram cobrados nem entraram no caixa.">
+                  <span>🎁 Cortesias (não cobradas)</span><span style={{fontWeight:700}}>{fmtBR(cortesiasSalao)}</span>
+                </div>
+              )}
               {gorjetasSalao>0&&(
                 <div style={{marginTop:8,paddingTop:8,borderTop:"1px dashed #f0f0f0"}}>
                   <div style={{display:"flex",justifyContent:"space-between",fontSize:12,padding:"3px 0",color:"#065f46"}}>
@@ -5515,7 +5526,7 @@ function RelatorioItens() {
   const pedacos = sel ? escolhido?.porPeriodo || [] : rel?.porPeriodo || [];
   const mostrarPedacos = verPedacos ?? pedacos.length <= 12;
   const base = sel
-    ? escolhido || { vendido: 0, salao: 0, delivery: 0, vendidoValor: 0, equipe: 0, perdas: 0, emLanche: 0, aberto: 0, total: 0, unidade: sel.unidade }
+    ? escolhido || { vendido: 0, salao: 0, delivery: 0, vendidoValor: 0, cortesia: 0, equipe: 0, perdas: 0, emLanche: 0, aberto: 0, total: 0, unidade: sel.unidade }
     : { ...(rel?.totais || {}), unidade: "un" };
 
   const barras = (lista, un) => {
@@ -5537,17 +5548,17 @@ function RelatorioItens() {
     const win = abrirJanelaImpressao("width=900,height=900");
     if (!win) return;
     const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;");
-    const tr = (i) => `<tr><td>${esc(i.nome)}${i.unidade !== "un" ? ` <i>(${i.unidade})</i>` : ""}</td><td class="n">${qtdBR(i.salao)}</td><td class="n">${qtdBR(i.delivery)}</td><td class="n">${qtdBR(i.emLanche || 0)}</td><td class="n">${qtdBR(i.equipe)}</td><td class="n">${qtdBR(i.perdas)}</td><td class="n">${qtdBR(i.aberto || 0)}</td><td class="n"><b>${qtdBR(i.total)}</b></td><td class="n">${fmtBR(i.vendidoValor)}</td></tr>`;
+    const tr = (i) => `<tr><td>${esc(i.nome)}${i.unidade !== "un" ? ` <i>(${i.unidade})</i>` : ""}</td><td class="n">${qtdBR(i.salao)}</td><td class="n">${qtdBR(i.delivery)}</td><td class="n">${qtdBR(i.cortesia || 0)}</td><td class="n">${qtdBR(i.emLanche || 0)}</td><td class="n">${qtdBR(i.equipe)}</td><td class="n">${qtdBR(i.perdas)}</td><td class="n">${qtdBR(i.aberto || 0)}</td><td class="n"><b>${qtdBR(i.total)}</b></td><td class="n">${fmtBR(i.vendidoValor)}</td></tr>`;
     const corpo = ordenarCategorias(visiveis.map(i => i.categoria)).filter(c => c !== "todos")
-      .map(c => `<tr class="c"><td colspan="9">${esc(c)}</td></tr>` + visiveis.filter(i => i.categoria === c).map(tr).join("")).join("");
+      .map(c => `<tr class="c"><td colspan="10">${esc(c)}</td></tr>` + visiveis.filter(i => i.categoria === c).map(tr).join("")).join("");
     const pedTab = pedacos.length ? `<h2>${tituloPedacos}${sel ? " — " + esc(sel.nome) : ""}</h2><table><tr><th>${rel.agrupar === "hora" ? "Hora" : rel.agrupar === "mes" ? "Mês" : "Dia"}</th><th class="n">Quantidade</th>${sel ? "" : '<th class="n">Valor vendido</th>'}</tr>` +
       pedacos.map(p => `<tr><td>${rotuloPedaco(rel.agrupar, p.periodo)}</td><td class="n">${qtdBR(p.quantidade)}</td>${sel ? "" : `<td class="n">${fmtBR(p.valor)}</td>`}</tr>`).join("") + "</table>" : "";
     win.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Itens ${esc(titulo)}</title>
       <style>body{font-family:Arial,sans-serif;padding:20px;color:#222;font-size:12px}h1{font-size:18px;margin:0 0 4px}h2{font-size:14px;margin:18px 0 0}table{width:100%;border-collapse:collapse;margin-top:10px}td,th{padding:5px 6px;border-bottom:1px solid #e5e5e5;text-align:left}td.n,th.n{text-align:right;white-space:nowrap}tr.c td{background:#f3f3f3;font-weight:bold;border-top:2px solid #999}@media print{button{display:none}}</style></head><body>
       <h1>Império dos Espetos — Item por item${sel ? ": " + esc(sel.nome) : ""}</h1><div style="color:#666">${esc(titulo)} (dia das 6h às 6h) · gerado em ${new Date().toLocaleString("pt-BR")} · valor = preço do item na comanda, antes do desconto da conta</div>
-      <p>Vendidos: <b>${q(base.vendido, base.unidade)}</b> (salão ${qtdBR(base.salao)} · delivery ${qtdBR(base.delivery)}) · Valor vendido: <b>${fmtBR(base.vendidoValor)}</b> · No lanche: <b>${qtdBR(base.emLanche || 0)}</b> · Equipe: <b>${qtdBR(base.equipe)}</b> · Perdas: <b>${qtdBR(base.perdas)}</b> · Mesa aberta: <b>${qtdBR(base.aberto || 0)}</b></p>
-      ${visiveis.length ? `<table><tr><th>Item</th><th class="n">Salão</th><th class="n">Delivery</th><th class="n">No lanche</th><th class="n">Equipe</th><th class="n">Perdas</th><th class="n">Mesa aberta</th><th class="n">Total</th><th class="n">Valor vendido</th></tr>${corpo}</table>` : "<p>Nada saiu nesse período.</p>"}
-      <p style="color:#666">No lanche = espeto que foi dentro de um lanche (o lanche aparece na linha dele). Mesa aberta = já foi para a cozinha e a conta ainda não fechou. Total = tudo que saiu do estoque por causa do item.</p>
+      <p>Vendidos: <b>${q(base.vendido, base.unidade)}</b> (salão ${qtdBR(base.salao)} · delivery ${qtdBR(base.delivery)}) · Valor vendido: <b>${fmtBR(base.vendidoValor)}</b> · Cortesia: <b>${qtdBR(base.cortesia || 0)}</b> · No lanche: <b>${qtdBR(base.emLanche || 0)}</b> · Equipe: <b>${qtdBR(base.equipe)}</b> · Perdas: <b>${qtdBR(base.perdas)}</b> · Mesa aberta: <b>${qtdBR(base.aberto || 0)}</b></p>
+      ${visiveis.length ? `<table><tr><th>Item</th><th class="n">Salão</th><th class="n">Delivery</th><th class="n">Cortesia</th><th class="n">No lanche</th><th class="n">Equipe</th><th class="n">Perdas</th><th class="n">Mesa aberta</th><th class="n">Total</th><th class="n">Valor vendido</th></tr>${corpo}</table>` : "<p>Nada saiu nesse período.</p>"}
+      <p style="color:#666">Cortesia = a casa deu, não foi cobrado. No lanche = espeto que foi dentro de um lanche (o lanche aparece na linha dele). Mesa aberta = já foi para a cozinha e a conta ainda não fechou. Total = tudo que saiu do estoque por causa do item.</p>
       ${pedTab}
       <br><button onclick="window.print()" style="padding:10px 18px;font-size:14px">🖨️ Imprimir / salvar PDF</button></body></html>`);
     win.document.close();
@@ -5555,8 +5566,8 @@ function RelatorioItens() {
   function baixarCsv() {
     const n = (v) => String(qtdNum(v)).replace(".", ",");
     const din = (v) => (Number(v) || 0).toFixed(2).replace(".", ",");
-    const ls = [["Categoria", "Item", "Unidade", "Salão", "Valor salão", "Delivery", "Valor delivery", "No lanche", "Equipe", "Perdas", "Mesa aberta", "Total que saiu", "Valor vendido"],
-      ...visiveis.map(i => [i.categoria, i.nome, i.unidade, n(i.salao), din(i.salaoValor), n(i.delivery), din(i.deliveryValor), n(i.emLanche || 0), n(i.equipe), n(i.perdas), n(i.aberto || 0), n(i.total), din(i.vendidoValor)])];
+    const ls = [["Categoria", "Item", "Unidade", "Salão", "Valor salão", "Delivery", "Valor delivery", "Cortesia", "No lanche", "Equipe", "Perdas", "Mesa aberta", "Total que saiu", "Valor vendido"],
+      ...visiveis.map(i => [i.categoria, i.nome, i.unidade, n(i.salao), din(i.salaoValor), n(i.delivery), din(i.deliveryValor), n(i.cortesia || 0), n(i.emLanche || 0), n(i.equipe), n(i.perdas), n(i.aberto || 0), n(i.total), din(i.vendidoValor)])];
     const csv = "﻿" + ls.map(l => l.map(x => `"${String(x).replace(/"/g, '""')}"`).join(";")).join("\r\n");
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
@@ -5568,7 +5579,7 @@ function RelatorioItens() {
   const chip = (ativo) => ({ whiteSpace: "nowrap", padding: "6px 12px", borderRadius: 20, border: "none", cursor: "pointer", fontSize: 12, fontWeight: ativo ? 700 : 500, background: ativo ? "#7b1a0a" : "#f0f0f0", color: ativo ? "#fff" : "#555" });
   const linhaItem = (i) => {
     const ab = !sel && aberto === i.chave; // com item escolhido, o dia a dia já está no quadro de cima
-    const partes = [i.salao && `Salão ${q(i.salao, i.unidade)}`, i.delivery && `Delivery ${q(i.delivery, i.unidade)}`, i.emLanche && `No lanche ${q(i.emLanche, i.unidade)}`, i.equipe && `Equipe ${q(i.equipe, i.unidade)}`, i.perdas && `Perdas ${q(i.perdas, i.unidade)}`, i.aberto && `Mesa aberta ${q(i.aberto, i.unidade)}`].filter(Boolean);
+    const partes = [i.salao && `Salão ${q(i.salao, i.unidade)}`, i.delivery && `Delivery ${q(i.delivery, i.unidade)}`, i.cortesia && `Cortesia ${q(i.cortesia, i.unidade)}`, i.emLanche && `No lanche ${q(i.emLanche, i.unidade)}`, i.equipe && `Equipe ${q(i.equipe, i.unidade)}`, i.perdas && `Perdas ${q(i.perdas, i.unidade)}`, i.aberto && `Mesa aberta ${q(i.aberto, i.unidade)}`].filter(Boolean);
     return (
       <div key={i.chave} style={{ borderTop: "1px solid #f3f3f3" }}>
         <div onClick={() => !sel && setAberto(ab ? null : i.chave)} style={{ display: "flex", justifyContent: "space-between", gap: 10, padding: "9px 0", cursor: sel ? "default" : "pointer" }}>
@@ -5624,6 +5635,7 @@ function RelatorioItens() {
         <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
           <Metrica icon="🍢" label={sel ? "Vendidos" : "Itens vendidos"} valor={q(base.vendido, base.unidade)} sub={`${qtdBR(base.salao)} salão · ${qtdBR(base.delivery)} delivery`} cor="#7b1a0a" />
           <Metrica icon="💰" label="Valor vendido" valor={fmtBR(base.vendidoValor)} sub="preço da comanda" cor="#10b981" />
+          {base.cortesia > 0 && <Metrica icon="🎁" label="Cortesia" valor={q(base.cortesia, base.unidade)} sub="a casa deu, não foi cobrado" cor="#a21caf" />}
           <Metrica icon="👥" label="Equipe" valor={q(base.equipe, base.unidade)} cor="#0891b2" />
           <Metrica icon="🗑️" label="Perdas" valor={q(base.perdas, base.unidade)} cor="#f59e0b" />
           {base.emLanche > 0 && <Metrica icon="🥪" label="No lanche" valor={q(base.emLanche, base.unidade)} sub="espeto dentro do lanche" cor="#a16207" />}
@@ -5634,7 +5646,7 @@ function RelatorioItens() {
           Vendido = salão + delivery, pelo preço do item na comanda (antes do desconto da conta, sem a taxa de entrega).
           {" "}O dia vai das 6h às 6h: o que sai depois da meia-noite conta na noite anterior.
           {" "}O total de cada item é tudo que saiu do estoque por causa dele e bate com a movimentação do estoque:
-          {" "}vendido + no lanche (o espeto que foi dentro de um lanche; o lanche aparece na linha dele) + equipe + perdas
+          {" "}vendido + cortesia (a casa deu, não foi cobrado) + no lanche (o espeto que foi dentro de um lanche; o lanche aparece na linha dele) + equipe + perdas
           {" "}+ mesa aberta (já foi para a cozinha e a conta ainda não fechou; some daqui quando a mesa fecha e passa a contar como vendido).
           {" "}A venda conta na hora em que a conta fechou (delivery: na entrega).
           {!sel && " Perda de item controlado em kg ou litro aparece na unidade do estoque e fica fora da soma de unidades."}
@@ -6337,7 +6349,7 @@ function Relatorios({ pedidos, taxaEntrega = TAXA_ENTREGA_PADRAO, faturadoSalao 
   // O lote é para emitir as notas da noite de uma vez; venda de outro dia
   // tem o botão individual (não dá para mandar 7 dias de notas sem querer).
   const idsDoCaixa = new Set(historicoSalao.map(chaveVenda));
-  const elegiveisLote = vendasLista.filter(v => v._id && v.notaFiscalStatus !== "autorizada" && idsDoCaixa.has(chaveVenda(v)));
+  const elegiveisLote = vendasLista.filter(v => v._id && v.notaFiscalStatus !== "autorizada" && Number(v.total) > 0 && idsDoCaixa.has(chaveVenda(v)));
   const idsDoLote = new Set(elegiveisLote.map(chaveVenda));
   const totalSelecionado = vendasLista
     .filter(v => selecionadas.includes(v._id))
@@ -6360,6 +6372,9 @@ function Relatorios({ pedidos, taxaEntrega = TAXA_ENTREGA_PADRAO, faturadoSalao 
   const descontoSalao = vendasPer.reduce((s, v) => s + (Number(v.desconto) || 0), 0);
   const totalDescontos = descontoDelivery + descontoSalao;
   const totalGorjetas = vendasPer.reduce((s, v) => s + (Number(v.gorjeta) || 0), 0);
+  // Cortesia: o que a casa deu (não entra no faturamento)
+  const totalCortesias = vendasPer.reduce((s, v) => s + (Number(v.cortesia) || 0), 0);
+  const vendasComCortesia = vendasPer.filter(v => Number(v.cortesia) > 0).length;
 
   // Faturamento do salão — vendas fechadas no período + mesas abertas agora
   const totalSalaoAberto = mesasSalao.reduce((s, m) => s + totMesaVenda(m), 0);
@@ -6461,6 +6476,7 @@ function Relatorios({ pedidos, taxaEntrega = TAXA_ENTREGA_PADRAO, faturadoSalao 
           <Metrica icon="🍽️" label="Salão" valor={fmtBR(totalSalao)} sub={`${vendasPer.length} venda${vendasPer.length !== 1 ? "s" : ""}${totalSalaoAberto > 0 ? " + " + fmtBR(totalSalaoAberto) + " em mesas abertas" : ""}`} cor="#3b82f6" />
           <Metrica icon="🏆" label="Mais vendido" valor={mv ? mv[1] + "x" : "—"} sub={mv ? mv[0] : ""} cor="#f59e0b" />
           {totalGorjetas > 0 && <Metrica icon="🙏" label="Gorjetas" valor={fmtBR(totalGorjetas)} sub="fora do faturamento" cor="#10b981" />}
+          {totalCortesias > 0 && <Metrica icon="🎁" label="Cortesias" valor={fmtBR(totalCortesias)} sub={`${vendasComCortesia} comanda${vendasComCortesia !== 1 ? "s" : ""} · fora do faturamento`} cor="#a21caf" />}
           {totalDescontos > 0 && <Metrica icon="🎟️" label="Descontos" valor={fmtBR(totalDescontos)} sub={descontoSalao > 0 && descontoDelivery > 0 ? "cupons + comandas" : descontoSalao > 0 ? "no fechamento" : "via cupons"} cor="#8b5cf6" />}
           {perdasPeriodo?.lancamentos > 0 && <Metrica icon="🗑️" label="Perdas" valor={fmtBR(perdasPeriodo.custoTotal)} sub={`${perdasPeriodo.lancamentos} lançamento(s)${perdasPeriodo.porItem?.[0] ? " · mais: " + perdasPeriodo.porItem[0].nome : ""}`} cor="#f97316" />}
         </div>
@@ -6644,7 +6660,8 @@ function Relatorios({ pedidos, taxaEntrega = TAXA_ENTREGA_PADRAO, faturadoSalao 
                     </div>
                     <div style={{ textAlign: "right" }}>
                       <div style={{ fontWeight: 800, fontSize: 16, color: "#7b1a0a" }}>{fmtBR(v.total)}</div>
-                      <div style={{ fontSize: 11, color: "#888" }}>{v.pagamento === "pix" ? "🟢 Pix" : v.pagamento === "cartao" ? "💳 " + nomeDoPagamento(v.pagamentos?.[0] || { tipo: "cartao" }) : v.pagamento === "misto" ? "🔀 Misto" : "💵 Dinheiro"}</div>
+                      <div style={{ fontSize: 11, color: "#888" }}>{v.pagamento === "pix" ? "🟢 Pix" : v.pagamento === "cartao" ? "💳 " + nomeDoPagamento(v.pagamentos?.[0] || { tipo: "cartao" }) : v.pagamento === "misto" ? "🔀 Misto" : v.pagamento === "cortesia" ? "🎁 Cortesia" : "💵 Dinheiro"}</div>
+                      {Number(v.cortesia) > 0 && v.pagamento !== "cortesia" && <div style={{ fontSize: 10.5, color: "#a21caf", fontWeight: 700 }}>🎁 {fmtBR(Number(v.cortesia))} cortesia</div>}
                       {Number(v.gorjeta) > 0 && <div style={{ fontSize: 10.5, color: "#10b981", fontWeight: 700 }}>🙏 + {fmtBR(Number(v.gorjeta))} gorjeta</div>}
                       <BadgeNota status={v.notaFiscalStatus} />
                     </div>
@@ -6653,11 +6670,11 @@ function Relatorios({ pedidos, taxaEntrega = TAXA_ENTREGA_PADRAO, faturadoSalao 
                     <div style={{ marginTop: 10, paddingTop: 10, borderTop: "1px dashed #f0f0f0" }}>
                       {v.itens.map((it,i) => (
                         <div key={i} style={{ display: "flex", justifyContent: "space-between", fontSize: 13, padding: "3px 0", color: "#555" }}>
-                          <span>{it.qty}x {it.nome}</span>
+                          <span>{it.qty}x {it.nome}{qtdCortesia(it) > 0 && <span style={{ color: "#a21caf", fontWeight: 700 }}> 🎁{rotuloCortesia(it).replace(/[()]/g, "")}</span>}</span>
                           <span>{fmtBR((it.qty*it.preco))}</span>
                         </div>
                       ))}
-                      {v._id && <BotaoEmitirNota venda={v} onEmitido={(st, notaId) => atualizarVendaNaTela(v._id, { notaFiscalStatus: st || "autorizada", notaFiscalId: notaId || v.notaFiscalId })} />}
+                      {v._id && Number(v.total) > 0 && <BotaoEmitirNota venda={v} onEmitido={(st, notaId) => atualizarVendaNaTela(v._id, { notaFiscalStatus: st || "autorizada", notaFiscalId: notaId || v.notaFiscalId })} />}
                       <div style={{ marginTop: 10, paddingTop: 10, borderTop: `1px solid ${T.grayL}`, display:"flex", gap:8 }}>
                         <button onClick={(e)=>{
                           e.stopPropagation();
@@ -6676,9 +6693,10 @@ function Relatorios({ pedidos, taxaEntrega = TAXA_ENTREGA_PADRAO, faturadoSalao 
                             <h2>👑 Império dos Espetos</h2>
                             <div class="sub">Relatório de Venda — Mesa ${v.mesa}</div>
                             <div class="info">${v.cliente&&v.cliente!=='—'?'Cliente: '+v.cliente+'<br>':''}${v.garcom&&v.garcom!=='—'?'Garçom: '+v.garcom+'<br>':''}Fechamento: ${new Date(v.fechamento).toLocaleString('pt-BR',{hour:'2-digit',minute:'2-digit',day:'2-digit',month:'2-digit'})}</div>
-                            ${v.itens.map(it=>`<div class="linha"><span>${it.qty||1}x ${it.nome}</span><span>${fmtBR(((it.qty||1)*it.preco))}</span></div>`).join('')}
-                            ${v.desconto > 0 ? `<div class="linha"><span>Subtotal</span><span>${fmtBR((v.subtotal||v.total))}</span></div>
-                            <div class="linha"><span>Desconto${v.descontoInfo?' ('+v.descontoInfo+')':''}</span><span>− ${fmtBR(v.desconto)}</span></div>` : ''}
+                            ${v.itens.map(it=>`<div class="linha"><span>${it.qty||1}x ${it.nome}${rotuloCortesia(it)}</span><span>${fmtBR(((it.qty||1)*it.preco))}</span></div>`).join('')}
+                            ${v.desconto > 0 || v.cortesia > 0 ? `<div class="linha"><span>Subtotal</span><span>${fmtBR((v.subtotal||v.total))}</span></div>` : ''}
+                            ${v.cortesia > 0 ? `<div class="linha"><span>Cortesia</span><span>− ${fmtBR(v.cortesia)}</span></div>` : ''}
+                            ${v.desconto > 0 ? `<div class="linha"><span>Desconto${v.descontoInfo?' ('+v.descontoInfo+')':''}</span><span>− ${fmtBR(v.desconto)}</span></div>` : ''}
                             <div class="total"><span>TOTAL</span><span>${fmtBR(v.total)}</span></div>
                             ${Number(v.gorjeta) > 0 ? `<div class="linha"><span>Gorjeta${v.gorjetaInfo?' ('+v.gorjetaInfo+')':''}</span><span>+ ${fmtBR(Number(v.gorjeta))}</span></div>
                             <div class="total"><span>A PAGAR</span><span>${fmtBR((v.total + Number(v.gorjeta)))}</span></div>` : ''}
@@ -6708,7 +6726,8 @@ function Relatorios({ pedidos, taxaEntrega = TAXA_ENTREGA_PADRAO, faturadoSalao 
                         }} style={{ background: "#fee2e2", color: "#ef4444", border: "1.5px solid #ef4444", borderRadius: 10, padding: "8px 16px", fontWeight: 700, fontSize: 13, cursor: "pointer", flex: 1 }}>
                           🗑️ Excluir
                         </button>
-                        {v._id && (
+                        {/* Comanda toda em cortesia não tem valor nem pagamento para corrigir */}
+                        {v._id && v.pagamento !== "cortesia" && (
                           <button onClick={(e) => { e.stopPropagation(); setCorrigindo(c => c === v._id ? null : v._id); }}
                             style={{ background: "#eff6ff", color: "#1d4ed8", border: "1.5px solid #bfdbfe", borderRadius: 10, padding: "8px 16px", fontWeight: 700, fontSize: 13, cursor: "pointer", flex: 1 }}>
                             ✏️ Corrigir
@@ -7589,7 +7608,31 @@ function ordenarCardapio(lista, ordemCats = [], grupoDe = (c) => c) {
 // Credito e debito sao botoes separados porque vao separados na nota fiscal.
 // No caixa e nos relatorios os dois somam como "cartao" (normalizarFormaPag).
 const FORMAS_PAG = [["pix","🟢 Pix"],["credito","💳 Crédito"],["debito","💳 Débito"],["dinheiro","💵 Dinheiro"]];
-const NOME_PAG = { pix: "Pix", cartao: "Cartão", credito: "Crédito", debito: "Débito", dinheiro: "Dinheiro", misto: "Misto" };
+const NOME_PAG = { pix: "Pix", cartao: "Cartão", credito: "Crédito", debito: "Débito", dinheiro: "Dinheiro", misto: "Misto", cortesia: "Cortesia" };
+
+// ── Cortesia (pedido dos donos, 09/12/2026) ──
+// O dono marca no fechamento quantas unidades de um item a casa deu. O item
+// continua na venda com a quantidade toda (saiu do estoque e vai na nota);
+// `it.cortesia` diz quantas não foram cobradas. O servidor refaz a conta.
+function qtdCortesia(it) {
+  return Math.min(it?.qty || 1, Math.max(0, Math.floor(Number(it?.cortesia) || 0)));
+}
+// " (cortesia)" quando o item todo foi dado; " (1 cortesia)" quando foi parte
+function rotuloCortesia(it) {
+  const c = qtdCortesia(it);
+  return !c ? "" : c >= (it.qty || 1) ? " (cortesia)" : ` (${c} cortesia)`;
+}
+function valorCortesia(itens) {
+  return parseFloat((itens || []).reduce((s, it) => s + qtdCortesia(it) * (Number(it.preco) || 0), 0).toFixed(2));
+}
+// Aplica a escolha da tela (chaveItem -> unidades) nos itens que vão ser pagos
+function marcarCortesia(itens, mapa) {
+  return (itens || []).map(it => {
+    const { cortesia: _antiga, ...resto } = it;
+    const c = Math.min(it.qty || 1, Math.max(0, Math.floor(Number(mapa?.[chaveItem(it)]) || 0)));
+    return c ? { ...resto, cortesia: c } : resto;
+  });
+}
 const MODALIDADES_CARTAO = ["credito", "debito"];
 
 // { tipo: "credito" } -> { tipo: "cartao", cartao: "credito" }, igual ao servidor
@@ -8121,7 +8164,7 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
 
     const win = abrirJanelaImpressao("width=400,height=600");
     if (!win) return;
-    const linhas = (venda.itens || []).map(it => `<div class="l"><span>${it.qty||1}x ${it.nome}</span><span>${fmtBR((((it.qty||1)*(it.preco||0))))}</span></div>`).join("");
+    const linhas = (venda.itens || []).map(it => `<div class="l"><span>${it.qty||1}x ${it.nome}${rotuloCortesia(it)}</span><span>${fmtBR((((it.qty||1)*(it.preco||0))))}</span></div>`).join("");
     const pagos = Array.isArray(venda.pagamentos) && venda.pagamentos.length
       ? venda.pagamentos.map(pg => `<div class="l"><span>${nomeDoPagamento(pg)}</span><span>${fmtBR((Number(pg.valor)||0))}</span></div>`).join("")
       : `<div class="l"><span>Pagamento</span><span>${venda.pagamentoTexto || venda.pagamento || ""}</span></div>`;
@@ -8139,6 +8182,7 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
       <div class="sub">Comprovante — Mesa ${venda.mesa}${venda.subComanda ? " · " + venda.subComanda : ""}</div>
       <div class="info">${venda.cliente && venda.cliente !== "—" ? "Cliente: " + venda.cliente + "<br>" : ""}${venda.garcom && venda.garcom !== "—" ? "Garçom: " + venda.garcom + "<br>" : ""}Fechamento: ${new Date(venda.fechamento).toLocaleString("pt-BR")}</div>
       ${linhas}
+      ${Number(venda.cortesia) > 0 ? `<div class="l"><span>Cortesia</span><span>- ${fmtBR(Number(venda.cortesia))}</span></div>` : ""}
       ${Number(venda.desconto) > 0 ? `<div class="l"><span>Desconto${venda.descontoInfo ? " (" + venda.descontoInfo + ")" : ""}</span><span>- ${fmtBR(Number(venda.desconto))}</span></div>` : ""}
       <div class="t"><span>TOTAL</span><span>${fmtBR(Number(venda.total || 0))}</span></div>
       ${Number(venda.gorjeta) > 0 ? `<div class="l"><span>Gorjeta</span><span>+ ${fmtBR(Number(venda.gorjeta))}</span></div>` : ""}
@@ -8301,11 +8345,19 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
       pagamentoTexto: descrevePagamento(lista, pagSalao),   // so para o recibo
     };
   }
+  // Comanda toda em cortesia: ninguém pagou, não há forma de pagamento
+  // (o servidor grava assim também)
+  function pagamentoDoRegistro(pagamentos, valor, cortesia) {
+    if (cortesia > 0 && valor <= 0.005) return { pagamento: "cortesia", pagamentos: [], pagamentoTexto: "Cortesia" };
+    return resumoPagamento(pagamentos, valor);
+  }
 
   function limparPagamento() {
     setFecharTudo(false);
     setParcialAtivo(false);
     setSelParcial({});
+    setCortesiaAberta(false);
+    setSelCortesia({});
     setPagDividido(false);
     setLinhasPag([]);
     setRecebidoDin("");
@@ -8354,10 +8406,26 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
   // Pagamento de parte da comanda: quantidade escolhida de cada item
   const [parcialAtivo, setParcialAtivo] = useState(false);
   const [selParcial, setSelParcial] = useState({});   // chaveItem -> quantidade a pagar agora
+  // Cortesia: chaveItem -> unidades que a casa está dando (só o dono)
+  const [cortesiaAberta, setCortesiaAberta] = useState(false);
+  const [selCortesia, setSelCortesia] = useState({});
+  // O painel novo pode chegar antes de o servidor reiniciar (ele só reinicia
+  // depois do fechamento) e o servidor velho recusaria a venda com cortesia.
+  // Pergunta ao /health toda vez que a tela de fechar abre.
+  const [servidorTemCortesia, setServidorTemCortesia] = useState(false);
+  useEffect(() => {
+    if (telaSalaoGlobal !== "fechar" || !isDono) return;
+    let vivo = true;
+    fetch(BACKEND_URL + "/health")
+      .then(r => (r.ok ? r.json() : null))
+      .then(d => { if (vivo) setServidorTemCortesia(Array.isArray(d?.recursos) && d.recursos.includes("cortesia")); })
+      .catch(() => {});
+    return () => { vivo = false; };
+  }, [telaSalaoGlobal, isDono]);
   // Sair da tela de fechar sem pagar volta tudo ao padrao (so a comanda
   // ativa, sem selecao). Antes o "mesa inteira" ficava marcado.
   useEffect(() => {
-    if (telaSalaoGlobal !== "fechar") { setFecharTudo(false); setParcialAtivo(false); setSelParcial({}); }
+    if (telaSalaoGlobal !== "fechar") { setFecharTudo(false); setParcialAtivo(false); setSelParcial({}); setCortesiaAberta(false); setSelCortesia({}); }
   }, [telaSalaoGlobal]);
   const [selSC, setSelSC] = useState(0); // índice da sub-comanda ativa
   const fechandoRef = useRef(false); // trava contra duplo clique em fechar mesa/comanda
@@ -8636,17 +8704,18 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
     fechandoRef.current = false;
   }
 
-  async function fecharComanda(idxSC, pagamentos, descInfo, gorjInfo){
+  async function fecharComanda(idxSC, pagamentos, descInfo, gorjInfo, cortMapa){
     // Duplo clique no botao criava DUAS vendas no banco
     if (fechandoRef.current) return;
     fechandoRef.current = true;
     const scFechando = mesa.subComandas[idxSC];
-    const todosItens = [...(scFechando.rodadas||[]).flatMap(r=>r.itens), ...scFechando.itens].reduce((acc,it)=>{
+    const todosItens = marcarCortesia([...(scFechando.rodadas||[]).flatMap(r=>r.itens), ...scFechando.itens].reduce((acc,it)=>{
       const ex=acc.find(i=>chaveItem(i)===chaveItem(it)); if(ex) ex.qty+=(it.qty||1); else acc.push({...it,qty:it.qty||1}); return acc;
-    }, []);
+    }, []), cortMapa);
     const subtotalSC = totMesa(scFechando.itens) + (scFechando.rodadas||[]).reduce((s,r)=>s+totMesa(r.itens),0);
-    const descontoSC = Math.min(Math.max(0, Number(descInfo?.valor) || 0), subtotalSC);
-    const totalSC = parseFloat((subtotalSC - descontoSC).toFixed(2));
+    const cortesiaSC = valorCortesia(todosItens);
+    const descontoSC = Math.min(Math.max(0, Number(descInfo?.valor) || 0), Math.max(0, subtotalSC - cortesiaSC));
+    const totalSC = Math.max(0, parseFloat((subtotalSC - cortesiaSC - descontoSC).toFixed(2)));
     const gorjetaSC = Math.min(Math.max(0, Number(gorjInfo?.valor) || 0), totalSC);
     const registro = {
       id: Date.now(),
@@ -8657,6 +8726,7 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
       subComanda: scFechando.label,
       itens: todosItens,
       subtotal: subtotalSC,
+      cortesia: cortesiaSC,
       desconto: descontoSC,
       descontoTipo: descontoSC > 0 ? (descInfo?.tipo || "") : "",
       descontoInfo: descontoSC > 0 ? (descInfo?.texto || "") : "",
@@ -8664,7 +8734,7 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
       gorjeta: gorjetaSC,
       gorjetaTipo: gorjetaSC > 0 ? (gorjInfo?.tipo || "") : "",
       gorjetaInfo: gorjetaSC > 0 ? (gorjInfo?.texto || "") : "",
-      ...resumoPagamento(pagamentos, totalSC + gorjetaSC),
+      ...pagamentoDoRegistro(pagamentos, totalSC + gorjetaSC, cortesiaSC),
       ...infoTroco(pagamentos),
       abertura: scFechando.abertura||mesa.abertura,
       fechamento: new Date().toISOString(),
@@ -8715,7 +8785,7 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
       setSelSC(Math.min(idxSC, Math.max(0, (final.subComandas||[]).length-1)));
       setTelaSalao("comanda");
     }
-    msgSalao(`✅ ${scFechando.label} fechada! ${fmtR(totalSC)}${textoTroco(pagamentos)}`);
+    msgSalao(`✅ ${scFechando.label} fechada! ${fmtR(totalSC)}${cortesiaSC > 0 ? ` · 🎁 ${fmtR(cortesiaSC)} de cortesia` : ""}${textoTroco(pagamentos)}`);
     fechandoRef.current = false;
     setDivSalao(1);
   }
@@ -8724,9 +8794,11 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
   async function fecharParcial({ itensSel, indices, rotulo, pagamentos, descInfo, gorjInfo }) {
     if (fechandoRef.current) return;
     fechandoRef.current = true;
+    // itensSel já vem com a cortesia marcada pela tela
     const subtotal = parseFloat(totMesa(itensSel).toFixed(2));
-    const desconto = Math.min(Math.max(0, Number(descInfo?.valor) || 0), subtotal);
-    const total = parseFloat((subtotal - desconto).toFixed(2));
+    const cortesia = valorCortesia(itensSel);
+    const desconto = Math.min(Math.max(0, Number(descInfo?.valor) || 0), Math.max(0, subtotal - cortesia));
+    const total = Math.max(0, parseFloat((subtotal - cortesia - desconto).toFixed(2)));
     const gorjeta = Math.min(Math.max(0, Number(gorjInfo?.valor) || 0), total);
     const registro = {
       id: Date.now(), mesa: mesa.id,
@@ -8734,13 +8806,13 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
       cliente: indices.map(i => mesa.subComandas[i]?.cliente).filter(Boolean).join(", ") || "—",
       garcom: garcomLogado?.nome || mesa.garcom || "—", garcomId: garcomLogado?.id || null,
       itens: itensSel,
-      subtotal, desconto,
+      subtotal, cortesia, desconto,
       descontoTipo: desconto > 0 ? (descInfo?.tipo || "") : "",
       descontoInfo: desconto > 0 ? (descInfo?.texto || "") : "",
       total, gorjeta,
       gorjetaTipo: gorjeta > 0 ? (gorjInfo?.tipo || "") : "",
       gorjetaInfo: gorjeta > 0 ? (gorjInfo?.texto || "") : "",
-      ...resumoPagamento(pagamentos, total + gorjeta),
+      ...pagamentoDoRegistro(pagamentos, total + gorjeta, cortesia),
       ...infoTroco(pagamentos),
       abertura: mesa.abertura, fechamento: new Date().toISOString(),
     };
@@ -8770,21 +8842,22 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
     setUltimaVenda(registro);
     imprimirComprovante(registro, false);
     limparPagamento();
-    msgSalao(`✅ Pago ${fmtR(total)}. Continua aberto na mesa: ${fmtR(totMesaCompleta(novaMesa))}`);
+    msgSalao(`✅ Pago ${fmtR(total)}${cortesia > 0 ? ` (🎁 ${fmtR(cortesia)} de cortesia)` : ""}. Continua aberto na mesa: ${fmtR(totMesaCompleta(novaMesa))}`);
     setTelaSalao("comanda");
     fechandoRef.current = false;
     setDivSalao(1);
   }
 
-  async function fecharMesa(pagamentos, descInfo, gorjInfo){
+  async function fecharMesa(pagamentos, descInfo, gorjInfo, cortMapa){
     if (fechandoRef.current) return; // evita venda duplicada por duplo clique
     fechandoRef.current = true;
     // Fecha todas as comandas de uma vez
-    const todosItens = (mesa.subComandas||[]).flatMap(sc=>[...(sc.rodadas||[]).flatMap(r=>r.itens),...sc.itens])
-      .reduce((acc,it)=>{const ex=acc.find(i=>chaveItem(i)===chaveItem(it));if(ex)ex.qty+=(it.qty||1);else acc.push({...it,qty:it.qty||1});return acc;},[]);
+    const todosItens = marcarCortesia((mesa.subComandas||[]).flatMap(sc=>[...(sc.rodadas||[]).flatMap(r=>r.itens),...sc.itens])
+      .reduce((acc,it)=>{const ex=acc.find(i=>chaveItem(i)===chaveItem(it));if(ex)ex.qty+=(it.qty||1);else acc.push({...it,qty:it.qty||1});return acc;},[]), cortMapa);
     const subtotalMesa = totMesaCompleta(mesa);
-    const descontoMesa = Math.min(Math.max(0, Number(descInfo?.valor) || 0), subtotalMesa);
-    const totalMesa = parseFloat((subtotalMesa - descontoMesa).toFixed(2));
+    const cortesiaMesa = valorCortesia(todosItens);
+    const descontoMesa = Math.min(Math.max(0, Number(descInfo?.valor) || 0), Math.max(0, subtotalMesa - cortesiaMesa));
+    const totalMesa = Math.max(0, parseFloat((subtotalMesa - cortesiaMesa - descontoMesa).toFixed(2)));
     const gorjetaMesa = Math.min(Math.max(0, Number(gorjInfo?.valor) || 0), totalMesa);
     const registro = {
       id: Date.now(), mesa: mesa.id,
@@ -8792,6 +8865,7 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
       garcom: garcomLogado?.nome||mesa.garcom||"—", garcomId:garcomLogado?.id||null,
       itens:todosItens,
       subtotal: subtotalMesa,
+      cortesia: cortesiaMesa,
       desconto: descontoMesa,
       descontoTipo: descontoMesa > 0 ? (descInfo?.tipo || "") : "",
       descontoInfo: descontoMesa > 0 ? (descInfo?.texto || "") : "",
@@ -8799,7 +8873,7 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
       gorjeta: gorjetaMesa,
       gorjetaTipo: gorjetaMesa > 0 ? (gorjInfo?.tipo || "") : "",
       gorjetaInfo: gorjetaMesa > 0 ? (gorjInfo?.texto || "") : "",
-      ...resumoPagamento(pagamentos, totalMesa + gorjetaMesa),
+      ...pagamentoDoRegistro(pagamentos, totalMesa + gorjetaMesa, cortesiaMesa),
       ...infoTroco(pagamentos),
       abertura:mesa.abertura, fechamento:new Date().toISOString(),
     };
@@ -8830,7 +8904,7 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
     setUltimaVenda(registro);
     imprimirComprovante(registro, false);
 
-    msgSalao(`✅ Mesa ${mesa.id} fechada! ${fmtR(totalMesa)} — ${descrevePagamento(pagamentos, pagSalao)}${textoTroco(pagamentos)}`);
+    msgSalao(`✅ Mesa ${mesa.id} fechada! ${fmtR(totalMesa)} — ${registro.pagamentoTexto}${cortesiaMesa > 0 && totalMesa > 0 ? ` · 🎁 ${fmtR(cortesiaMesa)} de cortesia` : ""}${textoTroco(pagamentos)}`);
     aplicarMesaPaga(mesaServidor, mesaZerada(mesa));
     limparPagamento();
     setSel(null); setTelaSalao("mapa"); setDivSalao(1); setSelSC(0);
@@ -9045,23 +9119,32 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
     const pagandoTudo = !parcialAtivo || todosItensFechar.every(it => (selParcial[chaveItem(it)] || 0) >= it.qty);
     const valorEscopo = parseFloat(totMesa(todosItensFechar).toFixed(2));
     const valorSelecionado = parseFloat(totMesa(itensFechar).toFixed(2));
-    // Ordem do cálculo: itens → desconto → comanda → gorjeta → o que o cliente paga
+    // Cortesia: só vale para o que está sendo pago agora (limita à quantidade)
+    const podeDarCortesia = podeAjustarValor && servidorTemCortesia;
+    const itensComCortesia = podeDarCortesia ? marcarCortesia(itensFechar, selCortesia) : itensFechar;
+    const cortesiaValor = valorCortesia(itensComCortesia);
+    // Ordem do cálculo: itens → cortesia → desconto → comanda → gorjeta → o que o cliente paga
     const subtotalFechar = parcialAtivo ? valorSelecionado : (fecharUma ? totalSCAtual : totalAcumulado);
-    const desc = calcDesconto(subtotalFechar);
-    const totalComanda = parseFloat((subtotalFechar - desc.valor).toFixed(2));   // isto é venda
-    const gor = calcGorjeta(totalComanda);
+    const baseDesconto = Math.max(0, parseFloat((subtotalFechar - cortesiaValor).toFixed(2)));
+    // Tudo cortesia: nada a cobrar, então nem desconto, nem gorjeta, nem pagamento
+    const tudoCortesia = cortesiaValor > 0 && baseDesconto <= 0.005;
+    const semValor = { valor: 0, texto: "", erro: null };
+    const desc = tudoCortesia ? semValor : calcDesconto(baseDesconto);
+    const totalComanda = Math.max(0, parseFloat((baseDesconto - desc.valor).toFixed(2)));   // isto é venda
+    const gor = tudoCortesia ? semValor : calcGorjeta(totalComanda);
     const totalFechar = parseFloat((totalComanda + gor.valor).toFixed(2));       // isto é o que entra no caixa
     const descontoInfo = { valor: desc.valor, tipo: desc.valor > 0 ? descModo : "", texto: desc.texto };
     const gorjetaInfo = { valor: gor.valor, tipo: gor.valor > 0 ? gorjModo : "", texto: gor.texto };
-    const pagInfo = montarPagamentos(totalFechar);
-    const pagOk = !pagDividido || (pagInfo.pagamentos.length > 0 && Math.abs(pagInfo.falta) <= 0.02);
-    const pagTexto = descrevePagamento(pagInfo.pagamentos, pagSalao);
+    const pagInfo = tudoCortesia ? { pagamentos: [], falta: 0 } : montarPagamentos(totalFechar);
+    const pagOk = tudoCortesia || !pagDividido || (pagInfo.pagamentos.length > 0 && Math.abs(pagInfo.falta) <= 0.02);
+    const pagTexto = tudoCortesia ? "Cortesia" : descrevePagamento(pagInfo.pagamentos, pagSalao);
     const trocoInfo = calcTroco(pagInfo.pagamentos);
     // O troco e uma conta de apoio, nao parte do pagamento: nao entra aqui.
     // Travava a venda quando o operador digitava "5" e a mascara fazia
     // R$ 0,05 — com pix + dinheiro o painel dizia "fecha certo" e mesmo
     // assim o botao ficava cinza.
-    const podeConfirmar = pagOk && !desc.erro && !gor.erro && totalComanda > 0;
+    const podeConfirmar = tudoCortesia || (pagOk && !desc.erro && !gor.erro && totalComanda > 0);
+    const qtdItensCortesia = itensComCortesia.reduce((s, it) => s + qtdCortesia(it), 0);
     return (
     <div style={{background:T.cream,minHeight:"100%"}}>
       <div style={H2}>
@@ -9111,9 +9194,9 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
           </div>
 
           {!parcialAtivo ? (
-            todosItensFechar.map((it,i)=>(
+            itensComCortesia.map((it,i)=>(
               <div key={i} style={{display:"flex",justifyContent:"space-between",padding:"5px 0",borderBottom:"1px dashed #f0f0f0",fontSize:13}}>
-                <span>{it.qty}x {it.nome}</span><span style={{fontWeight:600}}>{fmtR(it.qty*it.preco)}</span>
+                <span>{it.qty}x {it.nome}{qtdCortesia(it) > 0 && <span style={{marginLeft:6,background:"#fdf4ff",color:"#a21caf",borderRadius:8,padding:"1px 7px",fontSize:10.5,fontWeight:700}}>🎁{rotuloCortesia(it).replace(/[()]/g,"")}</span>}</span><span style={{fontWeight:600}}>{fmtR(it.qty*it.preco)}</span>
               </div>
             ))
           ) : (
@@ -9151,11 +9234,66 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
               )}
             </>
           )}
+          {cortesiaValor > 0 && (
+            <div style={{paddingTop:8,fontSize:13}}>
+              <div style={{display:"flex",justifyContent:"space-between",color:"#666",padding:"2px 0"}}><span>Subtotal</span><span>{fmtR(subtotalFechar)}</span></div>
+              <div style={{display:"flex",justifyContent:"space-between",color:"#a21caf",fontWeight:700,padding:"2px 0"}}><span>🎁 Cortesia ({qtdItensCortesia} {qtdItensCortesia === 1 ? "item" : "itens"})</span><span>− {fmtR(cortesiaValor)}</span></div>
+              {desc.valor > 0 && <div style={{display:"flex",justifyContent:"space-between",color:"#10b981",fontWeight:700,padding:"2px 0"}}><span>Desconto {desc.texto ? `(${desc.texto})` : ""}</span><span>− {fmtR(desc.valor)}</span></div>}
+            </div>
+          )}
           <div style={{display:"flex",justifyContent:"space-between",paddingTop:10,fontSize:16,fontWeight:800,color:"#7b1a0a"}}>
             <span>{parcialAtivo ? "Total a pagar agora" : "Total"}</span><span>{fmtR(totalComanda)}</span>
           </div>
         </div>
+        {/* Cortesia: o dono escolhe o que a casa está dando. Sai do estoque e
+            vai na nota, mas não é cobrado. */}
+        {podeDarCortesia && itensFechar.length > 0 && (
         <div style={card2}>
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8}}>
+            <div style={{fontWeight:700,fontSize:12,color:"#888",textTransform:"uppercase"}}>🎁 Cortesia</div>
+            <button onClick={()=>{ if (cortesiaAberta) setSelCortesia({}); setCortesiaAberta(a=>!a); }}
+              style={{background:cortesiaAberta?"#f0f0f0":"#fdf4ff",color:cortesiaAberta?"#666":"#a21caf",border:`1.5px solid ${cortesiaAberta?"#e0e0e0":"#f0abfc"}`,borderRadius:8,padding:"6px 11px",fontSize:11,fontWeight:700,cursor:"pointer",whiteSpace:"nowrap"}}>
+              {cortesiaAberta ? (cortesiaValor > 0 ? "✕ Tirar cortesia" : "✕ Fechar") : "Dar cortesia"}
+            </button>
+          </div>
+          {cortesiaAberta && (
+            <>
+              <div style={{fontSize:11,color:"#a21caf",margin:"8px 0",lineHeight:1.4}}>
+                Toque em <strong>+</strong> no que a casa está dando. O item sai do estoque e vai na nota, mas não é cobrado.
+              </div>
+              {itensFechar.map(it=>{
+                const k = chaveItem(it);
+                const n = Math.min(selCortesia[k] || 0, it.qty);
+                const mudar = (d)=>setSelCortesia(s=>({ ...s, [k]: Math.max(0, Math.min(it.qty, Math.min(s[k]||0, it.qty)+d)) }));
+                return (
+                  <div key={k} style={{display:"flex",alignItems:"center",gap:8,padding:"6px 0",borderBottom:"1px dashed #f0f0f0",fontSize:13,background:n?"#fdf4ff":"transparent"}}>
+                    <div style={{flex:1,minWidth:0}}>
+                      <div style={{fontWeight:n?700:500,color:"#333"}}>{it.nome}</div>
+                      <div style={{fontSize:11,color:"#999"}}>{fmtR(it.preco)} cada · {it.qty} na conta</div>
+                    </div>
+                    <button onClick={()=>mudar(-1)} disabled={!n} style={{width:30,height:30,borderRadius:"50%",border:"none",background:n?"#fee2e2":"#f0f0f0",color:n?"#ef4444":"#ccc",fontWeight:800,fontSize:17,cursor:n?"pointer":"default"}}>−</button>
+                    <span style={{minWidth:44,textAlign:"center",fontWeight:800,color:n?"#a21caf":"#aaa"}}>{n}/{it.qty}</span>
+                    <button onClick={()=>mudar(+1)} disabled={n>=it.qty} style={{width:30,height:30,borderRadius:"50%",border:"none",background:n<it.qty?"#a21caf":"#f0f0f0",color:n<it.qty?"#fff":"#ccc",fontWeight:800,fontSize:17,cursor:n<it.qty?"pointer":"default"}}>+</button>
+                    <span style={{minWidth:70,textAlign:"right",fontWeight:700,color:n?"#a21caf":"#ccc"}}>{n ? "− " + fmtR(n*it.preco) : fmtR(0)}</span>
+                  </div>
+                );
+              })}
+              <div style={{display:"flex",gap:8,marginTop:8}}>
+                <button onClick={()=>setSelCortesia(Object.fromEntries(itensFechar.map(it=>[chaveItem(it), it.qty])))} style={{background:"#f0f0f0",border:"none",borderRadius:8,padding:"6px 10px",fontSize:11,fontWeight:700,color:"#555",cursor:"pointer"}}>Tudo cortesia</button>
+                <button onClick={()=>setSelCortesia({})} style={{background:"#f0f0f0",border:"none",borderRadius:8,padding:"6px 10px",fontSize:11,fontWeight:700,color:"#555",cursor:"pointer"}}>Limpar</button>
+              </div>
+              {cortesiaValor > 0 && (
+                <div style={{marginTop:10,borderRadius:10,padding:"9px 12px",background:"#fdf4ff",color:"#86198f",fontSize:12,lineHeight:1.5}}>
+                  {tudoCortesia
+                    ? <>Tudo em cortesia: <strong>nada a cobrar</strong>. A venda fica registrada sem pagamento e sem nota fiscal.</>
+                    : <>A casa está dando <strong>{fmtR(cortesiaValor)}</strong>. O cliente paga <strong>{fmtR(totalComanda)}</strong>{desc.valor > 0 ? " (já com o desconto)" : ""}.</>}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+        )}
+        <div style={tudoCortesia ? { display: "none" } : card2}>
           <div style={{fontWeight:700,fontSize:12,color:"#888",marginBottom:12,textTransform:"uppercase"}}>👥 Dividir</div>
           <div style={{display:"flex",alignItems:"center",justifyContent:"center",gap:20}}>
             <button onClick={()=>setDivSalao(Math.max(1,divSalao-1))} style={{width:40,height:40,borderRadius:"50%",border:"none",background:"#fee2e2",color:"#ef4444",fontWeight:800,fontSize:22,cursor:"pointer"}}>−</button>
@@ -9167,8 +9305,8 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
             <div style={{fontWeight:800,fontSize:22,color:"#7b1a0a"}}>{fmtR(totalFechar/divSalao)}</div>
           </div>}
         </div>
-        {/* Desconto */}
-        {podeAjustarValor && (
+        {/* Desconto (vale sobre o que sobrou depois da cortesia) */}
+        {podeAjustarValor && !tudoCortesia && (
         <div style={card2}>
           <div style={{fontWeight:700,fontSize:12,color:"#888",marginBottom:10,textTransform:"uppercase"}}>🏷️ Desconto</div>
           <div style={{display:"flex",gap:6,marginBottom:descModo==="nenhum"?0:10}}>
@@ -9182,7 +9320,7 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
             <>
               <div style={{display:"flex",alignItems:"center",gap:8}}>
                 <input inputMode="decimal" value={descValor}
-                  placeholder={descModo==="percentual" ? "10" : descModo==="valor" ? "0,00" : fmtR(subtotalFechar).replace("R$ ","")}
+                  placeholder={descModo==="percentual" ? "10" : descModo==="valor" ? "0,00" : fmtR(baseDesconto).replace("R$ ","")}
                   onChange={e=>setDescValor(descModo==="percentual" ? e.target.value.replace(/[^\d,.]/g,"") : mascaraMoeda(e.target.value))}
                   style={{flex:1,minWidth:0,padding:"10px 12px",border:"1.5px solid #e0e0e0",borderRadius:9,fontSize:16,outline:"none",boxSizing:"border-box",color:"#333"}} />
                 {descModo === "percentual" && (
@@ -9196,13 +9334,13 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
                 {descModo === "total" && (
                   <button onClick={()=>{
                     // Arredonda para baixo no multiplo de 5 mais proximo: 51 -> 50, 63 -> 60
-                    const alvo = Math.floor(subtotalFechar / 5) * 5;
+                    const alvo = Math.floor(baseDesconto / 5) * 5;
                     setDescValor(alvo > 0 ? mascaraMoeda(String(Math.round(alvo*100))) : "");
                   }} style={{background:"#f0f0f0",border:"none",borderRadius:8,padding:"10px 11px",fontSize:12,cursor:"pointer",color:"#555",fontWeight:700,whiteSpace:"nowrap"}}>↓ 5</button>
                 )}
               </div>
               <div style={{fontSize:11,color:"#999",marginTop:6}}>
-                {descModo==="percentual" ? "Percentual sobre o total da comanda"
+                {descModo==="percentual" ? (cortesiaValor > 0 ? "Percentual sobre o que sobrou depois da cortesia" : "Percentual sobre o total da comanda")
                   : descModo==="valor" ? "Quanto tirar da conta"
                   : "Quanto o cliente vai pagar — o desconto sai da diferença"}
               </div>
@@ -9218,7 +9356,7 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
           {desc.valor > 0 && !desc.erro && (
             <div style={{marginTop:10,paddingTop:10,borderTop:"1px dashed #f0f0f0",fontSize:13}}>
               <div style={{display:"flex",justifyContent:"space-between",color:"#666",padding:"2px 0"}}>
-                <span>Subtotal</span><span>{fmtR(subtotalFechar)}</span>
+                <span>{cortesiaValor > 0 ? "Depois da cortesia" : "Subtotal"}</span><span>{fmtR(baseDesconto)}</span>
               </div>
               <div style={{display:"flex",justifyContent:"space-between",color:"#10b981",fontWeight:700,padding:"2px 0"}}>
                 <span>Desconto {desc.texto ? `(${desc.texto})` : ""}</span><span>− {fmtR(desc.valor)}</span>
@@ -9231,7 +9369,7 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
         </div>
         )}
         {/* Gorjeta — não é venda, é dinheiro da equipe */}
-        {podeAjustarValor && (
+        {podeAjustarValor && !tudoCortesia && (
         <div style={card2}>
           <div style={{fontWeight:700,fontSize:12,color:"#888",marginBottom:10,textTransform:"uppercase"}}>🙏 Gorjeta</div>
           <div style={{display:"flex",gap:6,marginBottom:gorjModo==="nenhum"?0:10}}>
@@ -9286,7 +9424,7 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
           )}
         </div>
         )}
-        <div style={card2}>
+        <div style={tudoCortesia ? { display: "none" } : card2}>
           <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10}}>
             <div style={{fontWeight:700,fontSize:12,color:"#888",textTransform:"uppercase"}}>💳 Pagamento</div>
             <button onClick={()=>{ const ligar=!pagDividido; setPagDividido(ligar); setLinhasPag(ligar?linhasPadrao():[]); setRecebidoDin(""); }}
@@ -9394,14 +9532,15 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
               mesa: mesa.id,
               cliente: nomeCliente,
               garcom: nomeGarcom,
-              itens: itensFechar,
+              itens: itensComCortesia,
               subtotal: subtotalFechar,
+              cortesia: cortesiaValor,
               desconto: desc.valor,
               descontoInfo: desc.texto,
               gorjeta: gor.valor,
               gorjetaInfo: gor.texto,
               total: totalComanda,
-              pagamento: pagInfo.pagamentos.length === 1 ? pagInfo.pagamentos[0].tipo : "misto",
+              pagamento: tudoCortesia ? "cortesia" : pagInfo.pagamentos.length === 1 ? pagInfo.pagamentos[0].tipo : "misto",
               pagamentoTexto: pagTexto,
               recebidoDinheiro: trocoInfo.recebido>0&&trocoInfo.falta===0 ? trocoInfo.recebido : 0,
               troco: trocoInfo.recebido>0&&trocoInfo.falta===0 ? trocoInfo.troco : 0,
@@ -9432,9 +9571,10 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
               <h2>👑 Império dos Espetos</h2>
               <div class="sub">Comanda — Mesa ${mesa.id}${fecharUma?` | ${sc.label}`:""}</div>
               <div class="info">${nomeCliente&&nomeCliente!=="—"?'Cliente: '+nomeCliente+'<br>':''}${nomeGarcom&&nomeGarcom!=="—"?'Garçom: '+nomeGarcom+'<br>':''}Abertura: ${abertura?new Date(abertura).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'}):'-'}</div>
-              ${itensFechar.map(it=>`<div class="linha"><span>${it.qty||1}x ${it.nome}</span><span>${fmtBR(((it.qty||1)*it.preco))}</span></div>`).join('')}
-              ${desc.valor > 0 ? `<div class="linha"><span>Subtotal</span><span>${fmtBR(subtotalFechar)}</span></div>
-              <div class="linha"><span>Desconto${desc.texto?' ('+desc.texto+')':''}</span><span>− ${fmtBR(desc.valor)}</span></div>` : ''}
+              ${itensComCortesia.map(it=>`<div class="linha"><span>${it.qty||1}x ${it.nome}${rotuloCortesia(it)}</span><span>${fmtBR(((it.qty||1)*it.preco))}</span></div>`).join('')}
+              ${cortesiaValor > 0 || desc.valor > 0 ? `<div class="linha"><span>Subtotal</span><span>${fmtBR(subtotalFechar)}</span></div>` : ''}
+              ${cortesiaValor > 0 ? `<div class="linha"><span>Cortesia</span><span>− ${fmtBR(cortesiaValor)}</span></div>` : ''}
+              ${desc.valor > 0 ? `<div class="linha"><span>Desconto${desc.texto?' ('+desc.texto+')':''}</span><span>− ${fmtBR(desc.valor)}</span></div>` : ''}
               <div class="total"><span>TOTAL</span><span>${fmtBR(totalComanda)}</span></div>
               ${gor.valor > 0 ? `<div class="linha"><span>Gorjeta${gor.texto?' ('+gor.texto+')':''}</span><span>+ ${fmtBR(gor.valor)}</span></div>
               <div class="total"><span>A PAGAR</span><span>${fmtBR(totalFechar)}</span></div>` : ''}
@@ -9449,14 +9589,15 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
             onClick={()=>{
               // Parte dos itens: registra so eles e deixa o resto na mesa
               if (parcialAtivo && !pagandoTudo) {
-                return fecharParcial({ itensSel: itensFechar, indices: indicesEscopo,
+                return fecharParcial({ itensSel: itensComCortesia, indices: indicesEscopo,
                   rotulo: indicesEscopo.length === 1 ? (mesa.subComandas[indicesEscopo[0]]?.label || sc.label) : "Mesa inteira",
                   pagamentos: pagInfo.pagamentos, descInfo: descontoInfo, gorjInfo: gorjetaInfo });
               }
-              return fecharUma ? fecharComanda(scIdx,pagInfo.pagamentos,descontoInfo,gorjetaInfo) : fecharMesa(pagInfo.pagamentos,descontoInfo,gorjetaInfo);
+              const cortMapa = podeDarCortesia ? selCortesia : null;
+              return fecharUma ? fecharComanda(scIdx,pagInfo.pagamentos,descontoInfo,gorjetaInfo,cortMapa) : fecharMesa(pagInfo.pagamentos,descontoInfo,gorjetaInfo,cortMapa);
             }}
             style={{...BP2(podeConfirmar?"linear-gradient(135deg,#065f46,#10b981)":"#ccc"),flex:2,cursor:podeConfirmar?"pointer":"not-allowed"}}>
-            ✅ Confirmar — {fmtR(totalFechar)}{parcialAtivo && !pagandoTudo ? " (parcial)" : ""}
+            {tudoCortesia ? "🎁 Confirmar cortesia" : `✅ Confirmar — ${fmtR(totalFechar)}`}{parcialAtivo && !pagandoTudo ? " (parcial)" : ""}
           </button>
         </div>
       </div>

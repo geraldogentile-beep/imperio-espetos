@@ -550,7 +550,7 @@ class ImpressoraBT {
 
   // ── IMPRIMIR RECIBO/COMANDA P/ CAIXA ──
   // Para conferência no caixa: itens COM preços, TOTAL, forma de pagamento
-  async imprimirRecibo({ mesa, cliente, garcom, itens, total, subtotal, desconto, descontoInfo, gorjeta, gorjetaInfo, pagamento, pagamentos, pagamentoTexto, abertura, fechamento, recebidoDinheiro, troco }) {
+  async imprimirRecibo({ mesa, cliente, garcom, itens, total, subtotal, cortesia, desconto, descontoInfo, gorjeta, gorjetaInfo, pagamento, pagamentos, pagamentoTexto, abertura, fechamento, recebidoDinheiro, troco }) {
     const ab = abertura ? new Date(abertura) : new Date();
     const fe = fechamento ? new Date(fechamento) : new Date();
     const cmds = [
@@ -579,14 +579,20 @@ class ImpressoraBT {
       // Layout 32 chars: "QQ NOME (até 18 chars)  PRECO"
       const meio = nome.padEnd(20, " ");
       cmds.push(texto(`${qtd} ${meio}${preco.padStart(7, " ")}`), NL);
+      // Cortesia: o item sai com o preço cheio e a linha de baixo diz quanto a casa deu
+      const cort = Math.min(it.qty || 1, Math.max(0, Math.floor(Number(it.cortesia) || 0)));
+      if (cort > 0) cmds.push(texto(`   cortesia: ${cort} un`), NL);
     }
     cmds.push(texto("--------------------------"), NL);
-    // So mostra subtotal/desconto quando houve desconto — senao poluiria o cupom
-    if (Number(desconto) > 0) {
+    // So mostra subtotal/cortesia/desconto quando houve — senao poluiria o cupom
+    if (Number(desconto) > 0 || Number(cortesia) > 0) {
       cmds.push(ALIGN_RIGHT);
       cmds.push(texto(`Subtotal  R$ ${dinheiro(Number(subtotal) || 0)}`), NL);
-      const rotulo = descontoInfo ? `Desconto (${removerAcentos(String(descontoInfo))})` : "Desconto";
-      cmds.push(texto(`${rotulo}  -R$ ${dinheiro(desconto)}`), NL);
+      if (Number(cortesia) > 0) cmds.push(texto(`Cortesia  -R$ ${dinheiro(cortesia)}`), NL);
+      if (Number(desconto) > 0) {
+        const rotulo = descontoInfo ? `Desconto (${removerAcentos(String(descontoInfo))})` : "Desconto";
+        cmds.push(texto(`${rotulo}  -R$ ${dinheiro(desconto)}`), NL);
+      }
     }
     cmds.push(NL);
     cmds.push(ALIGN_RIGHT, SIZE_DOUBLE_H, BOLD_ON, texto(`TOTAL R$ ${dinheiro(total||0)}`), NL, SIZE_NORMAL, BOLD_OFF);
@@ -597,7 +603,7 @@ class ImpressoraBT {
       cmds.push(BOLD_ON, texto(`A PAGAR R$ ${dinheiro((Number(total)||0) + Number(gorjeta))}`), NL, BOLD_OFF);
     }
     // Comanda dividida: cada forma sai na sua linha, com o valor que coube
-    const nomePg = { pix:"PIX", cartao:"Cartao", credito:"Credito", debito:"Debito", dinheiro:"Dinheiro", misto:"Misto" };
+    const nomePg = { pix:"PIX", cartao:"Cartao", credito:"Credito", debito:"Debito", dinheiro:"Dinheiro", misto:"Misto", cortesia:"Cortesia" };
     // Cartao gravado como { tipo: "cartao", cartao: "debito" } sai como "Debito"
     const nomeDe = (pg) => (pg.tipo === "cartao" && nomePg[pg.cartao]) || nomePg[pg.tipo] || pg.tipo;
     if (Array.isArray(pagamentos) && pagamentos.length > 1) {

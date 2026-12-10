@@ -309,6 +309,12 @@ const VendaSalaoSchema = new mongoose.Schema({
   desconto:      { type: Number, default: 0, min: 0 },   // em reais
   descontoTipo:  { type: String, default: "", enum: ["", "percentual", "valor", "total"] },
   descontoInfo:  { type: String, default: "" },          // "10%", "arredondado para R$ 50,00"
+  // ── Cortesia (pedido dos donos, 09/12/2026) ──
+  // Item que a casa deu, marcado pelo dono no fechamento. Ele continua em
+  // `itens` com a quantidade toda, porque saiu do estoque e vai na nota fiscal.
+  // `it.cortesia` diz quantas unidades não foram cobradas; aqui fica o valor
+  // delas. A conta é: subtotal - cortesia - desconto = total.
+  cortesia:      { type: Number, default: 0, min: 0 },
   // ── Gorjeta ──
   // NAO e receita de venda: nao entra no faturamento nem na nota fiscal.
   // E dinheiro que entrou e pertence a equipe. Fica separado justamente para
@@ -316,8 +322,9 @@ const VendaSalaoSchema = new mongoose.Schema({
   gorjeta:      { type: Number, default: 0, min: 0 },
   gorjetaTipo:  { type: String, default: "", enum: ["", "percentual", "valor", "recebido"] },
   gorjetaInfo:  { type: String, default: "" },   // "10%", "recebeu R$ 60,00"
-  // Resumo (compatibilidade com o historico antigo): a forma unica, ou "misto"
-  pagamento: { type: String, required: true, enum: ["pix", "cartao", "dinheiro", "misto"] },
+  // Resumo (compatibilidade com o historico antigo): a forma unica, ou "misto".
+  // "cortesia" = a comanda toda foi cortesia: total zero e nenhum pagamento.
+  pagamento: { type: String, required: true, enum: ["pix", "cartao", "dinheiro", "misto", "cortesia"] },
   // Detalhe: a comanda pode ser dividida (metade dinheiro, metade pix)
   pagamentos: {
     type: [{
@@ -436,6 +443,9 @@ const FechamentoDiaSchema = new mongoose.Schema({
   // Gorjeta nao e faturamento, mas ENTRA no dinheiro recebido. Guardar
   // separado e o que explica porPagamento ser maior que totalSalao.
   totalGorjetas:   { type: Number, default: 0 },
+  // Valor dos itens que a casa deu de cortesia. Nao entra no total nem no
+  // caixa: e so para os donos verem quanto foi dado no periodo.
+  totalCortesias:  { type: Number, default: 0 },
   porGarcom: Array,   // [{ nome, vendas, total, gorjeta }]
   // Conferência da gaveta: quanto deveria ter x quanto foi contado
   caixa: {
@@ -2188,22 +2198,43 @@ app.get("/vendas-salao", authMiddleware(["dono"]), async (req, res) => {
     res.json(lista);
   } catch (e) { res.status(503).json({ erro: "Falha ao consultar vendas: " + e.message }); }
 });
-// Confere que subtotal - desconto = total. Sem isso da para mandar um total
-// menor que os itens e o faturamento do dia nao fecha com a comanda.
-function normalizarDesconto(body) {
+// Cortesia: quantas unidades de cada item a casa deu. Fica no próprio item
+// (it.cortesia, inteiro entre 1 e a quantidade) e o valor é recalculado aqui,
+// pelo preço do item: o servidor não confia num valor mandado pronto.
+function normalizarCortesia(itens) {
+  let valor = 0;
+  const limpos = (Array.isArray(itens) ? itens : []).map(it => {
+    if (!it || typeof it !== "object" || it.cortesia === undefined) return it;
+    const { cortesia, ...resto } = it;
+    const qtd = Number(it.qty) || 1;
+    const k = Math.min(qtd, Math.max(0, Math.floor(Number(cortesia) || 0)));
+    if (!k) return resto;
+    valor += k * (Number(it.preco) || 0);
+    return { ...resto, cortesia: k };
+  });
+  return { itens: limpos, cortesia: parseFloat(valor.toFixed(2)) };
+}
+
+// Confere que subtotal - cortesia - desconto = total. Sem isso da para mandar
+// um total menor que os itens e o faturamento do dia nao fecha com a comanda.
+function normalizarDesconto(body, cortesia = 0) {
   const total = Number(body.total) || 0;
   const subtotal = Number(body.subtotal) > 0 ? Number(body.subtotal) : total;
   const desconto = Number(body.desconto) || 0;
 
   if (desconto < 0) return { erro: "Desconto negativo" };
-  if (desconto > subtotal) return { erro: "Desconto maior que o valor da comanda" };
-  if (Math.abs((subtotal - desconto) - total) > 0.02) {
-    return { erro: "Subtotal (R$ " + subtotal.toFixed(2) + ") menos desconto (R$ " + desconto.toFixed(2) +
-                   ") nao bate com o total (R$ " + total.toFixed(2) + ")" };
+  if (cortesia > subtotal + 0.02) return { erro: "Cortesia maior que o valor da comanda" };
+  if (desconto > subtotal - cortesia + 0.005) return { erro: "Desconto maior que o valor da comanda" };
+  if (Math.abs((subtotal - cortesia - desconto) - total) > 0.02) {
+    const menos = (cortesia > 0 ? " menos cortesia (R$ " + cortesia.toFixed(2) + ")" : "") + " menos desconto (R$ " + desconto.toFixed(2) + ")";
+    return { erro: "Subtotal (R$ " + subtotal.toFixed(2) + ")" + menos + " nao bate com o total (R$ " + total.toFixed(2) + ")" };
   }
   const tipos = ["percentual", "valor", "total"];
   return {
     subtotal: parseFloat(subtotal.toFixed(2)),
+    // So aparece quando houve: na correcao de venda antiga, um "cortesia: 0"
+    // novo entraria na trilha como se alguem tivesse mexido nele
+    ...(cortesia > 0 ? { cortesia: parseFloat(cortesia.toFixed(2)) } : {}),
     desconto: parseFloat(desconto.toFixed(2)),
     descontoTipo: desconto > 0 && tipos.includes(body.descontoTipo) ? body.descontoTipo : "",
     descontoInfo: desconto > 0 ? String(body.descontoInfo || "").slice(0, 60) : "",
@@ -2307,15 +2338,23 @@ function normalizarTroco(body, pagamentos) {
 app.post("/vendas-salao", authMiddleware(["dono"]), async (req, res) => {
   const { itens, total } = req.body;
   if (!itens?.length) return res.status(400).json({ erro: "Itens são obrigatórios" });
-  if (!total || total <= 0) return res.status(400).json({ erro: "Total inválido" });
 
-  const desc = normalizarDesconto(req.body);
+  const cort = normalizarCortesia(itens);
+  // Total zero só quando TUDO foi cortesia (e sem desconto por cima)
+  const tudoCortesia = cort.cortesia > 0 && Number(total) === 0;
+  if (!tudoCortesia && (!total || total <= 0)) return res.status(400).json({ erro: "Total inválido" });
+
+  const desc = normalizarDesconto(req.body, cort.cortesia);
   if (desc.erro) return res.status(400).json({ erro: desc.erro });
+  if (tudoCortesia && (desc.desconto > 0 || Math.abs(desc.subtotal - cort.cortesia) > 0.02)) {
+    return res.status(400).json({ erro: "Total inválido. Para não cobrar nada, marque todos os itens como cortesia." });
+  }
 
   const gor = normalizarGorjeta(req.body);
   if (gor.erro) return res.status(400).json({ erro: gor.erro });
 
-  const pag = normalizarPagamento(req.body);
+  // Comanda toda em cortesia: ninguém pagou nada, não há forma de pagamento
+  const pag = tudoCortesia ? { pagamento: "cortesia", pagamentos: [] } : normalizarPagamento(req.body);
   if (pag.erro) return res.status(400).json({ erro: pag.erro });
 
   const trc = normalizarTroco(req.body, pag.pagamentos);
@@ -2336,7 +2375,7 @@ app.post("/vendas-salao", authMiddleware(["dono"]), async (req, res) => {
   try {
     const { liberarMesa: _ignorar, rodadasPagas: _rodadas, ...corpo } = req.body;
     const venda = await VendaSalaoDB.create({
-      ...corpo, ...desc, ...gor,
+      ...corpo, itens: cort.itens, cortesia: cort.cortesia, ...desc, ...gor,
       pagamento: pag.pagamento, pagamentos: pag.pagamentos,
       recebidoDinheiro: trc.recebidoDinheiro, troco: trc.troco,
     });
@@ -2406,30 +2445,36 @@ app.put("/vendas-salao/:id", authMiddleware(["dono"]), async (req, res) => {
     return res.status(409).json({ erro: "Essa venda ja tem nota fiscal autorizada. Cancele a nota antes de corrigir a venda." });
   }
 
-  // O subtotal vem da venda: os itens nao mudam, entao ele nao muda.
+  // O subtotal e a cortesia vêm da venda: os itens nao mudam, entao eles nao mudam.
   const subtotal = Number(venda.subtotal) > 0 ? Number(venda.subtotal) : Number(venda.total) || 0;
-  const desconto = req.body.desconto !== undefined ? Number(req.body.desconto) || 0 : Number(venda.desconto) || 0;
-  const total = parseFloat((subtotal - desconto).toFixed(2));
-  if (total <= 0) return res.status(400).json({ erro: "Desconto deixaria a venda em zero ou negativa" });
+  const cortesia = Number(venda.cortesia) || 0;
+  const novo = {};
+  // Comanda toda em cortesia: não há valor nem pagamento para corrigir,
+  // só a mesa e o nome
+  if (venda.pagamento !== "cortesia") {
+    const desconto = req.body.desconto !== undefined ? Number(req.body.desconto) || 0 : Number(venda.desconto) || 0;
+    const total = parseFloat((subtotal - cortesia - desconto).toFixed(2));
+    if (total <= 0) return res.status(400).json({ erro: "Desconto deixaria a venda em zero ou negativa" });
 
-  const corpo = {
-    ...venda,
-    ...req.body,
-    subtotal, desconto, total,
-    gorjeta: req.body.gorjeta !== undefined ? Number(req.body.gorjeta) || 0 : Number(venda.gorjeta) || 0,
-  };
+    const corpo = {
+      ...venda,
+      ...req.body,
+      subtotal, desconto, total,
+      gorjeta: req.body.gorjeta !== undefined ? Number(req.body.gorjeta) || 0 : Number(venda.gorjeta) || 0,
+    };
 
-  const desc = normalizarDesconto(corpo);
-  if (desc.erro) return res.status(400).json({ erro: desc.erro });
-  const gor = normalizarGorjeta(corpo);
-  if (gor.erro) return res.status(400).json({ erro: gor.erro });
-  const pag = normalizarPagamento(corpo);
-  if (pag.erro) return res.status(400).json({ erro: pag.erro });
+    const desc = normalizarDesconto(corpo, cortesia);
+    if (desc.erro) return res.status(400).json({ erro: desc.erro });
+    const gor = normalizarGorjeta(corpo);
+    if (gor.erro) return res.status(400).json({ erro: gor.erro });
+    const pag = normalizarPagamento(corpo);
+    if (pag.erro) return res.status(400).json({ erro: pag.erro });
 
-  const novo = {
-    ...desc, ...gor,
-    pagamento: pag.pagamento, pagamentos: pag.pagamentos,
-  };
+    // O total entra junto: antes so o desconto mudava e a venda ficava com o
+    // total velho (24/11 e 26/11/2026: R$ 2 e R$ 1 a mais no faturamento, e a
+    // nota recusava "pagamentos menores que o valor da nota")
+    Object.assign(novo, desc, gor, { total, pagamento: pag.pagamento, pagamentos: pag.pagamentos });
+  }
   if (typeof req.body.cliente === "string") novo.cliente = req.body.cliente.trim().slice(0, 120);
   if (req.body.mesa !== undefined) {
     const m = parseInt(req.body.mesa);
@@ -3005,7 +3050,7 @@ app.get("/relatorio/itens", authMiddleware(["dono"]), async (req, res) => {
     const categoriaDo = (nome, it) => CARDAPIO.find(c => String(c.nome).toLowerCase() === nome.toLowerCase())?.categoria || it?.categoria || it?.cat || "Outros";
     const linha = (nome, extra = {}) => {
       const k = nome.toLowerCase() + "|" + (extra.unidade || "un");
-      return (itens[k] ||= { chave: k, nome, categoria: extra.categoria || categoriaDo(nome, extra), unidade: extra.unidade || "un", salao: 0, salaoValor: 0, delivery: 0, deliveryValor: 0, equipe: 0, perdas: 0, emLanche: 0, aberto: 0, porPeriodo: {} });
+      return (itens[k] ||= { chave: k, nome, categoria: extra.categoria || categoriaDo(nome, extra), unidade: extra.unidade || "un", salao: 0, salaoValor: 0, delivery: 0, deliveryValor: 0, cortesia: 0, equipe: 0, perdas: 0, emLanche: 0, aberto: 0, porPeriodo: {} });
     };
     // geral=false: entra na linha do item, mas não no gráfico do período
     // inteiro (o espeto do lanche já está contado no lanche; a mesa aberta
@@ -3032,7 +3077,15 @@ app.get("/relatorio/itens", authMiddleware(["dono"]), async (req, res) => {
       somar(linha(n, it), campo, q, quando, comValor ? q * (Number(it.preco) || 0) : 0, geral);
       for (const e of espetosDe(it)) somar(linha(e), "emLanche", q, quando, 0, false);
     };
-    for (const v of vendas) for (const it of v.itens || []) contar(it, "salao", v.fechamento, { comValor: true });
+    // Cortesia: saiu do estoque, mas não foi vendida. A parte cobrada fica em
+    // "salão" (com valor); a dada pela casa vai para "cortesia" (sem valor e
+    // fora do gráfico do período, que é de venda).
+    for (const v of vendas) for (const it of v.itens || []) {
+      const q = Number(it.qty) || 1;
+      const c = Math.min(q, Math.max(0, Math.floor(Number(it.cortesia) || 0)));
+      if (q - c > 0) contar(c ? { ...it, qty: q - c } : it, "salao", v.fechamento, { comValor: true });
+      if (c > 0) contar({ ...it, qty: c }, "cortesia", v.fechamento, { geral: false });
+    }
     for (const pd of pedidos) for (const it of pd.itens || []) contar(it, "delivery", pd.entregueEm || pd.horario, { comValor: true });
     for (const c of equipe) for (const it of c.itens || []) contar(it, "equipe", c.data);
     // Mesas abertas agora: só as rodadas (o que foi para a cozinha ou lançado
@@ -3057,7 +3110,7 @@ app.get("/relatorio/itens", authMiddleware(["dono"]), async (req, res) => {
       ...l, salaoValor: arred(l.salaoValor), deliveryValor: arred(l.deliveryValor), perdas: r4(l.perdas),
       vendido: l.salao + l.delivery, vendidoValor: arred(l.salaoValor + l.deliveryValor),
       // Total = tudo que saiu do estoque por causa desse item no período
-      total: r4(l.salao + l.delivery + l.equipe + l.perdas + l.emLanche + l.aberto),
+      total: r4(l.salao + l.delivery + l.cortesia + l.equipe + l.perdas + l.emLanche + l.aberto),
       porPeriodo: Object.entries(l.porPeriodo).map(([periodo, quantidade]) => ({ periodo, quantidade: r4(quantidade) })).sort(ordenar),
     })).sort((a, b) => b.total - a.total || a.nome.localeCompare(b.nome, "pt-BR"));
     const un = lista.filter(l => l.unidade === "un");
@@ -3068,6 +3121,7 @@ app.get("/relatorio/itens", authMiddleware(["dono"]), async (req, res) => {
         salao: un.reduce((t, l) => t + l.salao, 0), delivery: un.reduce((t, l) => t + l.delivery, 0),
         equipe: un.reduce((t, l) => t + l.equipe, 0), perdas: r4(un.reduce((t, l) => t + l.perdas, 0)),
         emLanche: un.reduce((t, l) => t + l.emLanche, 0), aberto: un.reduce((t, l) => t + l.aberto, 0),
+        cortesia: un.reduce((t, l) => t + l.cortesia, 0),
         vendas: vendas.length, pedidos: pedidos.length,
       },
       porPeriodo: Object.values(porPeriodo).map(p => ({ ...p, valor: arred(p.valor) })).sort(ordenar),
@@ -3862,6 +3916,8 @@ async function resumoDoPeriodo(inicio, fim) {
   const vendasHoje = await VendaSalaoDB.find({ fechamento: { $gte: inicio, $lt: fim } }).lean();
   const totalSalao = vendasHoje.reduce((s, v) => s + (v.total || 0), 0);
   const totalGorjetas = vendasHoje.reduce((s, v) => s + (Number(v.gorjeta) || 0), 0);
+  // Cortesia nao e faturamento nem entrou no caixa: so mostra quanto a casa deu
+  const totalCortesias = vendasHoje.reduce((s, v) => s + (Number(v.cortesia) || 0), 0);
 
   // Por forma de pagamento. Comanda dividida entra em cada forma pelo valor
   // que coube a ela. O dinheiro já é líquido do troco (o que ficou na gaveta).
@@ -3899,7 +3955,7 @@ async function resumoDoPeriodo(inicio, fim) {
   Object.values(gMap).forEach(g => { g.gorjeta = parseFloat(g.gorjeta.toFixed(2)); });
   const porGarcom = Object.values(gMap).sort((a, b) => b.total - a.total);
 
-  return { pedidosHoje, vendasHoje, totalDelivery, totalSalao, totalGorjetas, porPagamento, deliverySemForma, dinheiroSalao, dinheiroDelivery, porGarcom };
+  return { pedidosHoje, vendasHoje, totalDelivery, totalSalao, totalGorjetas, totalCortesias, porPagamento, deliverySemForma, dinheiroSalao, dinheiroDelivery, porGarcom };
 }
 
 // Conferência da gaveta do período: fundo de abertura + dinheiro das vendas
@@ -4026,7 +4082,7 @@ app.post("/fechamento-dia", authMiddleware(["dono"]), async (req, res) => {
     const dataStr = diaOperacional(amanha); // rotulo do expediente, so para exibir
 
     const r = await resumoDoPeriodo(hoje, amanha);
-    const { pedidosHoje, vendasHoje, totalDelivery, totalSalao, totalGorjetas, porPagamento, deliverySemForma, porGarcom } = r;
+    const { pedidosHoje, vendasHoje, totalDelivery, totalSalao, totalGorjetas, totalCortesias, porPagamento, deliverySemForma, porGarcom } = r;
 
     // Fechar sem movimento nenhum so cria registro zerado no historico e
     // confunde a conferencia depois. Melhor recusar e dizer por que.
@@ -4053,6 +4109,7 @@ app.post("/fechamento-dia", authMiddleware(["dono"]), async (req, res) => {
       pedidosDelivery: pedidosHoje.length,
       vendasSalao: vendasHoje.length,
       totalGorjetas: parseFloat(totalGorjetas.toFixed(2)),
+      totalCortesias: parseFloat(totalCortesias.toFixed(2)),
       porPagamento: {
         pix: parseFloat(porPagamento.pix.toFixed(2)),
         cartao: parseFloat(porPagamento.cartao.toFixed(2)),
@@ -5187,6 +5244,10 @@ async function emitirUmaNota({ vendaId, pedidoId, cpfCliente, cfg, usuario }) {
       if (origem.notaFiscalStatus === "autorizada") return { http: 409, corpo: { erro: "Essa venda ja tem nota autorizada" } };
       // Resultado em duvida: emitir de novo poderia gerar duas notas da mesma venda
       if (origem.notaFiscalStatus === "processando") return { http: 409, corpo: { erro: "Ha uma nota desta venda em processamento. Use \"Consultar\" antes de emitir de novo.", notaId: origem.notaFiscalId } };
+      // Cortesia parcial vai na nota como desconto (o adaptador acha pela
+      // diferenca entre os itens e o total). Comanda toda em cortesia nao
+      // tem valor nem pagamento: nao ha nota a emitir.
+      if (!(Number(origem.total) > 0)) return { http: 400, corpo: { erro: "Comanda toda em cortesia: não teve cobrança, então não tem nota." } };
       itens = origem.itens; valorTotal = origem.total; nomeCliente = origem.cliente || "";
     } else {
       origem = await PedidoDB.findOne({ id: String(pedidoId) }).lean();
@@ -5951,6 +6012,10 @@ app.get("/health", (req, res) => res.json({
   avaliacoes: avaliacoes.length,
   cupons: cupons.filter(c => c.ativo).length,
   uptime: Math.floor(process.uptime()) + "s",
+  // O que este servidor já sabe fazer. O painel sai no Vercel na hora e o
+  // servidor só reinicia depois do fechamento: até lá o painel esconde o que
+  // o servidor velho recusaria (a cortesia, 09/12/2026).
+  recursos: ["cortesia"],
 }));
 
 // ── START ─────────────────────────────────────────────────────
