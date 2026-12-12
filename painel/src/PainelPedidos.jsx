@@ -811,6 +811,10 @@ function CorrigirVenda({ venda, onPronto, onCancelar }) {
   const [cliente, setCliente] = useState(venda.cliente === "—" ? "" : (venda.cliente || ""));
   const [desconto, setDesconto] = useState(Number(venda.desconto) > 0 ? mascaraMoeda(String(Math.round(Number(venda.desconto) * 100))) : "");
   const [gorjeta, setGorjeta] = useState(Number(venda.gorjeta) > 0 ? mascaraMoeda(String(Math.round(Number(venda.gorjeta) * 100))) : "");
+  // Troco em dinheiro de quem passou a mais no cartão/Pix (esqueceram de marcar, ou marcaram errado)
+  const [devolvidoTxt, setDevolvidoTxt] = useState(Number(venda.dinheiroDevolvido) > 0 ? mascaraMoeda(String(Math.round(Number(venda.dinheiroDevolvido) * 100))) : "");
+  const recursosServidor = useRecursosServidor();
+  const podeDevolvido = recursosServidor.includes("dinheiroDevolvido") || Number(venda.dinheiroDevolvido) > 0;
   const jaEraMisto = (venda.pagamentos || []).length > 1;
   const [dividido, setDividido] = useState(jaEraMisto);
   const [formaUnica, setFormaUnica] = useState(jaEraMisto ? "pix"
@@ -833,7 +837,8 @@ function CorrigirVenda({ venda, onPronto, onCancelar }) {
   // A cortesia não muda na correção (os itens também não)
   const cortesia = Number(venda.cortesia) || 0;
   const total = parseFloat((subtotal - cortesia - vDesc).toFixed(2));
-  const aPagar = parseFloat((total + vGorj).toFixed(2));
+  const vDev = podeDevolvido ? parseMoedaGlobal(devolvidoTxt) : 0;
+  const aPagar = parseFloat((total + vGorj + vDev).toFixed(2));
 
   const listaPag = dividido
     ? FORMAS_PAG.map(([tipo]) => ({ tipo, valor: parseMoedaGlobal(valores[tipo]) })).filter(p => p.valor > 0)
@@ -852,6 +857,7 @@ function CorrigirVenda({ venda, onPronto, onCancelar }) {
           cliente: cliente.trim() || "—",
           desconto: vDesc, descontoTipo: vDesc > 0 ? "valor" : "", descontoInfo: vDesc > 0 ? "corrigido no caixa" : "",
           gorjeta: vGorj, gorjetaTipo: vGorj > 0 ? "valor" : "", gorjetaInfo: vGorj > 0 ? "corrigido no caixa" : "",
+          ...(podeDevolvido ? { dinheiroDevolvido: vDev } : {}),
           total,
           pagamentos: listaPag.map(normalizarFormaPag),
           motivo: motivo.trim(),
@@ -884,6 +890,10 @@ function CorrigirVenda({ venda, onPronto, onCancelar }) {
         <div style={{ flex: 1 }}><div style={rot}>Gorjeta</div>
           <input inputMode="decimal" value={gorjeta} onChange={e => setGorjeta(mascaraMoeda(e.target.value))} placeholder="0,00" style={inp} /></div>
       </div>
+      {podeDevolvido && (
+        <div><div style={rot}>💵 Troco em dinheiro (cliente passou a mais no cartão/Pix)</div>
+          <input inputMode="decimal" value={devolvidoTxt} onChange={e => setDevolvidoTxt(mascaraMoeda(e.target.value))} placeholder="0,00" style={inp} /></div>
+      )}
 
       <div>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
@@ -919,9 +929,10 @@ function CorrigirVenda({ venda, onPronto, onCancelar }) {
         {cortesia > 0 && <div style={{ display: "flex", justifyContent: "space-between", color: "#a21caf" }}><span>🎁 Cortesia (não muda)</span><span>− {fmtR(cortesia)}</span></div>}
         {vDesc > 0 && <div style={{ display: "flex", justifyContent: "space-between", color: "#10b981" }}><span>Desconto</span><span>− {fmtR(vDesc)}</span></div>}
         <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700, color: "#7b1a0a" }}><span>Total da venda</span><span>{fmtR(total)}</span></div>
-        {vGorj > 0 && <>
-          <div style={{ display: "flex", justifyContent: "space-between", color: "#065f46" }}><span>Gorjeta</span><span>+ {fmtR(vGorj)}</span></div>
-          <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700 }}><span>Recebido</span><span>{fmtR(aPagar)}</span></div>
+        {(vGorj > 0 || vDev > 0) && <>
+          {vGorj > 0 && <div style={{ display: "flex", justifyContent: "space-between", color: "#065f46" }}><span>Gorjeta</span><span>+ {fmtR(vGorj)}</span></div>}
+          {vDev > 0 && <div style={{ display: "flex", justifyContent: "space-between", color: "#1d4ed8" }}><span>💵 Troco em dinheiro</span><span>+ {fmtR(vDev)}</span></div>}
+          <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700 }}><span>{vDev > 0 ? "Passado no cartão/Pix e dinheiro" : "Recebido"}</span><span>{fmtR(aPagar)}</span></div>
         </>}
         <div style={{ marginTop: 4, fontWeight: 700, color: pagFecha ? "#065f46" : "#92400e" }}>
           {pagFecha ? "✅ Pagamento fecha" : `⚠️ Pagamento soma ${fmtR(somaPag)}, precisa ser ${fmtR(aPagar)}`}
@@ -4315,7 +4326,7 @@ function CaixaGaveta({ backendUrl, conf, recarregar }) {
   const btn = (bg, cor, borda) => ({ flex: "1 1 140px", background: bg, color: cor, border: borda ? `1.5px solid ${borda}` : "none", borderRadius: 10, padding: "11px 8px", fontWeight: 700, fontSize: 13, cursor: "pointer" });
   const aberto = conf?.abertura != null;
   const motivoSel = MOTIVOS_SAIDA.find(x => x.k === motivo) || MOTIVOS_SAIDA[0];
-  const icone = { retirada: "➖", reforco: "➕", gasto: "💸", equipe: "👥" };
+  const icone = { retirada: "➖", reforco: "➕", gasto: "💸", equipe: "👥", devolvido: "💵" };
 
   return (
     <div style={{ background: "#fff", borderRadius: 14, padding: 16, boxShadow: "0 2px 10px rgba(0,0,0,0.07)", border: aberto ? "1.5px solid transparent" : "1.5px solid #f59e0b" }}>
@@ -4396,8 +4407,8 @@ function CaixaGaveta({ backendUrl, conf, recarregar }) {
               <span style={{ flex: 1, color: "#555", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{icone[m.tipo]} {m.motivo || (m.tipo === "reforco" ? "Reforço" : "Saída")} <span style={{ color: "#aaa" }}>· {horaCurta(m.data)}</span></span>
               <span style={{ fontWeight: 700, color: m.tipo === "reforco" || m.tipo === "equipe" ? "#065f46" : "#b91c1c" }}>{m.tipo === "reforco" || m.tipo === "equipe" ? "+" : "−"} {fmtBR(m.valor)}</span>
               {/* Consumo da equipe pago: desfaz a baixa em Relatórios → Equipe */}
-              {m.tipo === "equipe"
-                ? <span title="Para tirar, desfaça a baixa em Relatórios → Equipe" style={{ fontSize: 13, padding: "0 2px", opacity: 0.35 }}>🔒</span>
+              {m.tipo === "equipe" || m.tipo === "devolvido"
+                ? <span title={m.tipo === "equipe" ? "Para tirar, desfaça a baixa em Relatórios → Equipe" : "Troco em dinheiro de uma venda: para mudar, corrija a venda em Relatórios → Vendas"} style={{ fontSize: 13, padding: "0 2px", opacity: 0.35 }}>🔒</span>
                 : <button onClick={() => excluir(m)} title="Excluir" style={{ background: "none", border: "none", cursor: "pointer", fontSize: 13, padding: "0 2px" }}>🗑️</button>}
             </div>
           ))}
@@ -4466,6 +4477,9 @@ function FechamentoDia({ backendUrl, pedidos, historicoSalao, faturadoSalao, mes
   const gorjetasSalao = historicoSalao.reduce((soma,v)=>soma+(Number(v.gorjeta)||0),0);
   // Cortesia: não entrou no caixa nem é faturamento; só mostra quanto a casa deu
   const cortesiasSalao = historicoSalao.reduce((soma,v)=>soma+(Number(v.cortesia)||0),0);
+  // Troco em dinheiro de quem passou a mais no cartão/Pix: está dentro do
+  // cartão/Pix acima (bate com a maquininha), mas saiu da gaveta e não é venda
+  const devolvidoSalao = historicoSalao.reduce((soma,v)=>soma+(Number(v.dinheiroDevolvido)||0),0);
 
   // Por forma de pagamento
   const porPag = {pix:0,cartao:0,dinheiro:0};
@@ -4547,6 +4561,7 @@ function FechamentoDia({ backendUrl, pedidos, historicoSalao, faturadoSalao, mes
   ${f.porPagamento?.cartao>0?`<div class="linha"><span>💳 Cartão</span><span>${fmtBR(f.porPagamento.cartao)}</span></div>`:""}
   ${f.porPagamento?.dinheiro>0?`<div class="linha"><span>💵 Dinheiro</span><span>${fmtBR(f.porPagamento.dinheiro)}</span></div>`:""}
   ${f.deliverySemForma>0?`<div class="linha"><span>🛵 Delivery sem forma informada</span><span>${fmtBR(f.deliverySemForma)}</span></div>`:""}
+  ${f.caixa?.dinheiroDevolvido>0?`<div class="linha"><span>💵 Troco em dinheiro (incluso no cartão/Pix)</span><span>${fmtBR(f.caixa.dinheiroDevolvido)}</span></div>`:""}
   ${f.totalCortesias>0?`<div class="linha"><span>🎁 Cortesias (não cobradas)</span><span>${fmtBR(f.totalCortesias)}</span></div>`:""}
   ${f.totalGorjetas>0?`<div class="linha"><span>🙏 Gorjetas (inclusas acima)</span><span>${fmtBR(f.totalGorjetas)}</span></div>
   <div style="font-size:10px;color:#888;margin-top:2px">Gorjeta nao e faturamento — entrou no caixa, mas nao foi venda.</div>`:""}
@@ -4563,6 +4578,7 @@ function FechamentoDia({ backendUrl, pedidos, historicoSalao, faturadoSalao, mes
   ${f.caixa.dinheiroDelivery>0?`<div class="linha"><span>${f.caixa.deliveryNaGaveta?"+ Delivery em dinheiro":"Delivery em dinheiro (fora da gaveta)"}</span><span>${fmtBR(f.caixa.dinheiroDelivery)}</span></div>`:""}
   ${f.caixa.reforcos>0?`<div class="linha"><span>+ Reforços</span><span>${fmtBR(f.caixa.reforcos)}</span></div>`:""}
   ${f.caixa.equipeDinheiro>0?`<div class="linha"><span>+ Consumo da equipe (dinheiro)</span><span>${fmtBR(f.caixa.equipeDinheiro)}</span></div>`:""}
+  ${f.caixa.dinheiroDevolvido>0?`<div class="linha"><span>- Troco em dinheiro (cartão/Pix)</span><span>${fmtBR(f.caixa.dinheiroDevolvido)}</span></div>`:""}
   ${f.caixa.retiradas>0?`<div class="linha"><span>- Saídas</span><span>${fmtBR(f.caixa.retiradas)}</span></div>`:""}
   ${f.caixa.gastosDoCaixa>0?`<div class="linha"><span>- Gastos pagos da gaveta</span><span>${fmtBR(f.caixa.gastosDoCaixa)}</span></div>`:""}
   <div class="total"><span>ESPERADO</span><span>${fmtBR(f.caixa.esperado)}</span></div>
@@ -4628,6 +4644,11 @@ function FechamentoDia({ backendUrl, pedidos, historicoSalao, faturadoSalao, mes
               {porPag.cartao>0&&<div style={{display:"flex",justifyContent:"space-between",fontSize:12,padding:"3px 0"}}><span>💳 Cartão</span><span style={{fontWeight:700}}>{fmtBR(porPag.cartao)}</span></div>}
               {porPag.dinheiro>0&&<div style={{display:"flex",justifyContent:"space-between",fontSize:12,padding:"3px 0"}}><span>💵 Dinheiro</span><span style={{fontWeight:700}}>{fmtBR(porPag.dinheiro)}</span></div>}
               {deliverySemForma>0&&<div style={{display:"flex",justifyContent:"space-between",fontSize:12,padding:"3px 0",color:"#b45309"}} title="Marque a forma de pagamento no cartão do pedido, na aba Pedidos"><span>🛵 Delivery sem forma informada</span><span style={{fontWeight:700}}>{fmtBR(deliverySemForma)}</span></div>}
+              {devolvidoSalao>0&&(
+                <div style={{display:"flex",justifyContent:"space-between",fontSize:12,padding:"3px 0",marginTop:6,color:"#1d4ed8"}} title="Cliente passou a mais no cartão/Pix e levou a diferença em dinheiro. Está dentro do cartão/Pix acima e já saiu da gaveta.">
+                  <span>💵 Troco em dinheiro (incluso no cartão/Pix)</span><span style={{fontWeight:700}}>{fmtBR(devolvidoSalao)}</span>
+                </div>
+              )}
               {cortesiasSalao>0&&(
                 <div style={{display:"flex",justifyContent:"space-between",fontSize:12,padding:"3px 0",marginTop:6,color:"#a21caf"}} title="Itens que a casa deu. Saíram do estoque, mas não foram cobrados nem entraram no caixa.">
                   <span>🎁 Cortesias (não cobradas)</span><span style={{fontWeight:700}}>{fmtBR(cortesiasSalao)}</span>
@@ -4692,6 +4713,7 @@ function FechamentoDia({ backendUrl, pedidos, historicoSalao, faturadoSalao, mes
                   {conf.reforcos > 0 && li("+ Reforços de troco", fmtBR(conf.reforcos), "#065f46")}
                   {conf.equipeDinheiro > 0 && li("+ Consumo da equipe pago em dinheiro", fmtBR(conf.equipeDinheiro), "#065f46")}
                   {conf.retiradas > 0 && li("− Saídas", fmtBR(conf.retiradas), "#b91c1c")}
+                  {conf.dinheiroDevolvido > 0 && li("− Troco em dinheiro (passado no cartão/Pix)", fmtBR(conf.dinheiroDevolvido), "#b91c1c")}
                   {conf.gastosDoCaixa > 0 && li("− Gastos pagos da gaveta", fmtBR(conf.gastosDoCaixa), "#b91c1c")}
                   <div style={{display:"flex",justifyContent:"space-between",fontSize:14,fontWeight:800,padding:"6px 0",borderTop:"1px solid #e5e5e5",marginTop:4,color:"#333"}}><span>Deveria ter na gaveta</span><span>{fmtBR(esperado)}</span></div>
                   <div style={{marginTop:8}}>
@@ -4766,7 +4788,7 @@ function FechamentoDia({ backendUrl, pedidos, historicoSalao, faturadoSalao, mes
                 {f.caixa?.esperado!=null&&(
                   <div style={{background:"#faf9f8",borderRadius:8,padding:"8px 10px",marginBottom:6,fontSize:12}}>
                     <div style={{fontSize:10,color:"#888",marginBottom:4}}>💵 Gaveta</div>
-                    <div style={{display:"flex",justifyContent:"space-between"}}><span>Abertura {fmtBR(f.caixa.abertura||0)} · dinheiro {fmtBR((f.caixa.dinheiroSalao||0)+(f.caixa.deliveryNaGaveta?(f.caixa.dinheiroDelivery||0):0))}{(f.caixa.reforcos||0)+(f.caixa.equipeDinheiro||0)>0?` · +${fmtBR((f.caixa.reforcos||0)+(f.caixa.equipeDinheiro||0))}`:""}{(f.caixa.retiradas||0)+(f.caixa.gastosDoCaixa||0)>0?` · −${fmtBR((f.caixa.retiradas||0)+(f.caixa.gastosDoCaixa||0))}`:""}</span></div>
+                    <div style={{display:"flex",justifyContent:"space-between"}}><span>Abertura {fmtBR(f.caixa.abertura||0)} · dinheiro {fmtBR((f.caixa.dinheiroSalao||0)+(f.caixa.deliveryNaGaveta?(f.caixa.dinheiroDelivery||0):0))}{(f.caixa.reforcos||0)+(f.caixa.equipeDinheiro||0)>0?` · +${fmtBR((f.caixa.reforcos||0)+(f.caixa.equipeDinheiro||0))}`:""}{(f.caixa.retiradas||0)+(f.caixa.gastosDoCaixa||0)+(f.caixa.dinheiroDevolvido||0)>0?` · −${fmtBR((f.caixa.retiradas||0)+(f.caixa.gastosDoCaixa||0)+(f.caixa.dinheiroDevolvido||0))}`:""}</span></div>
                     <div style={{display:"flex",justifyContent:"space-between",fontWeight:700,marginTop:2}}><span>Esperado</span><span>{fmtBR(f.caixa.esperado)}</span></div>
                     {f.caixa.contado!=null
                       ? <div style={{display:"flex",justifyContent:"space-between",fontWeight:800,marginTop:2,color:Math.abs(f.caixa.diferenca)<0.005?"#065f46":f.caixa.diferenca>0?"#92400e":"#991b1b"}}><span>Contado {fmtBR(f.caixa.contado)}</span><span>{Math.abs(f.caixa.diferenca)<0.005?"✅ bateu":f.caixa.diferenca>0?`sobrou ${fmtBR(f.caixa.diferenca)}`:`faltou ${fmtBR(-f.caixa.diferenca)}`}</span></div>
@@ -6663,6 +6685,7 @@ function Relatorios({ pedidos, taxaEntrega = TAXA_ENTREGA_PADRAO, faturadoSalao 
                       <div style={{ fontSize: 11, color: "#888" }}>{v.pagamento === "pix" ? "🟢 Pix" : v.pagamento === "cartao" ? "💳 " + nomeDoPagamento(v.pagamentos?.[0] || { tipo: "cartao" }) : v.pagamento === "misto" ? "🔀 Misto" : v.pagamento === "cortesia" ? "🎁 Cortesia" : "💵 Dinheiro"}</div>
                       {Number(v.cortesia) > 0 && v.pagamento !== "cortesia" && <div style={{ fontSize: 10.5, color: "#a21caf", fontWeight: 700 }}>🎁 {fmtBR(Number(v.cortesia))} cortesia</div>}
                       {Number(v.gorjeta) > 0 && <div style={{ fontSize: 10.5, color: "#10b981", fontWeight: 700 }}>🙏 + {fmtBR(Number(v.gorjeta))} gorjeta</div>}
+                      {Number(v.dinheiroDevolvido) > 0 && <div style={{ fontSize: 10.5, color: "#1d4ed8", fontWeight: 700 }}>💵 devolveu {fmtBR(Number(v.dinheiroDevolvido))} em dinheiro</div>}
                       <BadgeNota status={v.notaFiscalStatus} />
                     </div>
                   </div>
@@ -6701,6 +6724,7 @@ function Relatorios({ pedidos, taxaEntrega = TAXA_ENTREGA_PADRAO, faturadoSalao 
                             ${Number(v.gorjeta) > 0 ? `<div class="linha"><span>Gorjeta${v.gorjetaInfo?' ('+v.gorjetaInfo+')':''}</span><span>+ ${fmtBR(Number(v.gorjeta))}</span></div>
                             <div class="total"><span>A PAGAR</span><span>${fmtBR((v.total + Number(v.gorjeta)))}</span></div>` : ''}
                             <div class="info" style="margin-top:10px">Pagamento: ${descrevePagamento(v.pagamentos, v.pagamento)}</div>
+                            ${Number(v.dinheiroDevolvido) > 0 ? `<div class="total"><span>TROCO EM DINHEIRO</span><span>${fmtBR(Number(v.dinheiroDevolvido))}</span></div>` : ""}
                             <div class="rodape">Obrigado! 🍢</div>
                             <br><button onclick="window.print()">🖨️ Imprimir</button>
                           </body></html>`);
@@ -7625,6 +7649,24 @@ function rotuloCortesia(it) {
 function valorCortesia(itens) {
   return parseFloat((itens || []).reduce((s, it) => s + qtdCortesia(it) * (Number(it.preco) || 0), 0).toFixed(2));
 }
+// O que o servidor já sabe fazer (/health → recursos). O painel sai no
+// Vercel na hora e o servidor só reinicia depois do fechamento: até lá o
+// painel esconde o que o servidor velho recusaria. Lê de novo sempre que
+// `ativo` volta a ser verdadeiro (ex.: cada vez que a tela de fechar abre).
+function useRecursosServidor(ativo = true) {
+  const [recursos, setRecursos] = useState([]);
+  useEffect(() => {
+    if (!ativo) return;
+    let vivo = true;
+    fetch(BACKEND_URL + "/health")
+      .then(r => (r.ok ? r.json() : null))
+      .then(d => { if (vivo) setRecursos(Array.isArray(d?.recursos) ? d.recursos : []); })
+      .catch(() => {});
+    return () => { vivo = false; };
+  }, [ativo]);
+  return recursos;
+}
+
 // Aplica a escolha da tela (chaveItem -> unidades) nos itens que vão ser pagos
 function marcarCortesia(itens, mapa) {
   return (itens || []).map(it => {
@@ -8188,6 +8230,7 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
       ${Number(venda.gorjeta) > 0 ? `<div class="l"><span>Gorjeta</span><span>+ ${fmtBR(Number(venda.gorjeta))}</span></div>` : ""}
       ${pagos}
       ${Number(venda.troco) > 0 ? `<div class="l"><span>Recebido em dinheiro</span><span>${fmtBR(Number(venda.recebidoDinheiro))}</span></div><div class="t"><span>TROCO</span><span>${fmtBR(Number(venda.troco))}</span></div>` : ""}
+      ${Number(venda.dinheiroDevolvido) > 0 ? `<div class="t"><span>TROCO EM DINHEIRO</span><span>${fmtBR(Number(venda.dinheiroDevolvido))}</span></div>` : ""}
       <div class="rodape">Obrigado pela visita!</div>
       <br><button onclick="window.print()" style="width:100%;padding:10px;font-size:14px;cursor:pointer">🖨️ Imprimir</button>
     </body></html>`);
@@ -8361,6 +8404,7 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
     setPagDividido(false);
     setLinhasPag([]);
     setRecebidoDin("");
+    setDevolverDin("");
     setDescModo("nenhum");
     setDescValor("");
     setGorjModo("nenhum");
@@ -8394,6 +8438,9 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
     const t = calcTroco(pagamentos);
     return t.recebido > 0 && t.falta === 0 ? { recebidoDinheiro: t.recebido, troco: t.troco } : {};
   }
+  function textoDevolvido(devolvido) {
+    return devolvido > 0 ? ` · Devolver ${fmtR(devolvido)} em dinheiro` : "";
+  }
   function textoTroco(pagamentos) {
     const t = calcTroco(pagamentos);
     return t.recebido > 0 && t.falta === 0 && t.troco > 0 ? ` · Troco ${fmtR(t.troco)}` : "";
@@ -8410,18 +8457,13 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
   const [cortesiaAberta, setCortesiaAberta] = useState(false);
   const [selCortesia, setSelCortesia] = useState({});
   // O painel novo pode chegar antes de o servidor reiniciar (ele só reinicia
-  // depois do fechamento) e o servidor velho recusaria a venda com cortesia.
-  // Pergunta ao /health toda vez que a tela de fechar abre.
-  const [servidorTemCortesia, setServidorTemCortesia] = useState(false);
-  useEffect(() => {
-    if (telaSalaoGlobal !== "fechar" || !isDono) return;
-    let vivo = true;
-    fetch(BACKEND_URL + "/health")
-      .then(r => (r.ok ? r.json() : null))
-      .then(d => { if (vivo) setServidorTemCortesia(Array.isArray(d?.recursos) && d.recursos.includes("cortesia")); })
-      .catch(() => {});
-    return () => { vivo = false; };
-  }, [telaSalaoGlobal, isDono]);
+  // depois do fechamento) e o servidor velho recusaria a venda com cortesia
+  // ou com troco em dinheiro no cartão. Pergunta toda vez que a tela de fechar abre.
+  const recursosServidor = useRecursosServidor(telaSalaoGlobal === "fechar" && isDono);
+  const servidorTemCortesia = recursosServidor.includes("cortesia");
+  const servidorTemDevolvido = recursosServidor.includes("dinheiroDevolvido");
+  // Troco em dinheiro de quem passa a mais no cartão/Pix (pedido da dona, 11/12/2026)
+  const [devolverDin, setDevolverDin] = useState("");
   // Sair da tela de fechar sem pagar volta tudo ao padrao (so a comanda
   // ativa, sem selecao). Antes o "mesa inteira" ficava marcado.
   useEffect(() => {
@@ -8704,7 +8746,7 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
     fechandoRef.current = false;
   }
 
-  async function fecharComanda(idxSC, pagamentos, descInfo, gorjInfo, cortMapa){
+  async function fecharComanda(idxSC, pagamentos, descInfo, gorjInfo, cortMapa, devolvido = 0){
     // Duplo clique no botao criava DUAS vendas no banco
     if (fechandoRef.current) return;
     fechandoRef.current = true;
@@ -8734,8 +8776,9 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
       gorjeta: gorjetaSC,
       gorjetaTipo: gorjetaSC > 0 ? (gorjInfo?.tipo || "") : "",
       gorjetaInfo: gorjetaSC > 0 ? (gorjInfo?.texto || "") : "",
-      ...pagamentoDoRegistro(pagamentos, totalSC + gorjetaSC, cortesiaSC),
+      ...pagamentoDoRegistro(pagamentos, totalSC + gorjetaSC + devolvido, cortesiaSC),
       ...infoTroco(pagamentos),
+      dinheiroDevolvido: devolvido,
       abertura: scFechando.abertura||mesa.abertura,
       fechamento: new Date().toISOString(),
     };
@@ -8785,13 +8828,13 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
       setSelSC(Math.min(idxSC, Math.max(0, (final.subComandas||[]).length-1)));
       setTelaSalao("comanda");
     }
-    msgSalao(`✅ ${scFechando.label} fechada! ${fmtR(totalSC)}${cortesiaSC > 0 ? ` · 🎁 ${fmtR(cortesiaSC)} de cortesia` : ""}${textoTroco(pagamentos)}`);
+    msgSalao(`✅ ${scFechando.label} fechada! ${fmtR(totalSC)}${cortesiaSC > 0 ? ` · 🎁 ${fmtR(cortesiaSC)} de cortesia` : ""}${textoTroco(pagamentos)}${textoDevolvido(devolvido)}`);
     fechandoRef.current = false;
     setDivSalao(1);
   }
 
   // Registra a venda so dos itens escolhidos e deixa o resto aberto na mesa
-  async function fecharParcial({ itensSel, indices, rotulo, pagamentos, descInfo, gorjInfo }) {
+  async function fecharParcial({ itensSel, indices, rotulo, pagamentos, descInfo, gorjInfo, devolvido = 0 }) {
     if (fechandoRef.current) return;
     fechandoRef.current = true;
     // itensSel já vem com a cortesia marcada pela tela
@@ -8812,8 +8855,9 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
       total, gorjeta,
       gorjetaTipo: gorjeta > 0 ? (gorjInfo?.tipo || "") : "",
       gorjetaInfo: gorjeta > 0 ? (gorjInfo?.texto || "") : "",
-      ...pagamentoDoRegistro(pagamentos, total + gorjeta, cortesia),
+      ...pagamentoDoRegistro(pagamentos, total + gorjeta + devolvido, cortesia),
       ...infoTroco(pagamentos),
+      dinheiroDevolvido: devolvido,
       abertura: mesa.abertura, fechamento: new Date().toISOString(),
     };
     let mesaServidor = null;
@@ -8842,13 +8886,13 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
     setUltimaVenda(registro);
     imprimirComprovante(registro, false);
     limparPagamento();
-    msgSalao(`✅ Pago ${fmtR(total)}${cortesia > 0 ? ` (🎁 ${fmtR(cortesia)} de cortesia)` : ""}. Continua aberto na mesa: ${fmtR(totMesaCompleta(novaMesa))}`);
+    msgSalao(`✅ Pago ${fmtR(total)}${cortesia > 0 ? ` (🎁 ${fmtR(cortesia)} de cortesia)` : ""}${textoDevolvido(devolvido)}. Continua aberto na mesa: ${fmtR(totMesaCompleta(novaMesa))}`);
     setTelaSalao("comanda");
     fechandoRef.current = false;
     setDivSalao(1);
   }
 
-  async function fecharMesa(pagamentos, descInfo, gorjInfo, cortMapa){
+  async function fecharMesa(pagamentos, descInfo, gorjInfo, cortMapa, devolvido = 0){
     if (fechandoRef.current) return; // evita venda duplicada por duplo clique
     fechandoRef.current = true;
     // Fecha todas as comandas de uma vez
@@ -8873,8 +8917,9 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
       gorjeta: gorjetaMesa,
       gorjetaTipo: gorjetaMesa > 0 ? (gorjInfo?.tipo || "") : "",
       gorjetaInfo: gorjetaMesa > 0 ? (gorjInfo?.texto || "") : "",
-      ...pagamentoDoRegistro(pagamentos, totalMesa + gorjetaMesa, cortesiaMesa),
+      ...pagamentoDoRegistro(pagamentos, totalMesa + gorjetaMesa + devolvido, cortesiaMesa),
       ...infoTroco(pagamentos),
+      dinheiroDevolvido: devolvido,
       abertura:mesa.abertura, fechamento:new Date().toISOString(),
     };
     let mesaServidor = null;
@@ -8904,7 +8949,7 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
     setUltimaVenda(registro);
     imprimirComprovante(registro, false);
 
-    msgSalao(`✅ Mesa ${mesa.id} fechada! ${fmtR(totalMesa)} — ${registro.pagamentoTexto}${cortesiaMesa > 0 && totalMesa > 0 ? ` · 🎁 ${fmtR(cortesiaMesa)} de cortesia` : ""}${textoTroco(pagamentos)}`);
+    msgSalao(`✅ Mesa ${mesa.id} fechada! ${fmtR(totalMesa)} — ${registro.pagamentoTexto}${cortesiaMesa > 0 && totalMesa > 0 ? ` · 🎁 ${fmtR(cortesiaMesa)} de cortesia` : ""}${textoTroco(pagamentos)}${textoDevolvido(devolvido)}`);
     aplicarMesaPaga(mesaServidor, mesaZerada(mesa));
     limparPagamento();
     setSel(null); setTelaSalao("mapa"); setDivSalao(1); setSelSC(0);
@@ -9135,7 +9180,17 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
     const totalFechar = parseFloat((totalComanda + gor.valor).toFixed(2));       // isto é o que entra no caixa
     const descontoInfo = { valor: desc.valor, tipo: desc.valor > 0 ? descModo : "", texto: desc.texto };
     const gorjetaInfo = { valor: gor.valor, tipo: gor.valor > 0 ? gorjModo : "", texto: gor.texto };
-    const pagInfo = tudoCortesia ? { pagamentos: [], falta: 0 } : montarPagamentos(totalFechar);
+    // Troco em dinheiro: o cliente passa a mais no cartão/Pix e leva a diferença
+    // da gaveta. Só com cartão/Pix (numa forma só, dinheiro não tem isso).
+    const mostraDevolver = podeAjustarValor && servidorTemDevolvido && !tudoCortesia && (pagDividido || pagSalao !== "dinheiro");
+    const devolvido = mostraDevolver ? parseMoedaGlobal(devolverDin) : 0;
+    const valorPassar = parseFloat((totalFechar + devolvido).toFixed(2));   // o que entra no cartão/Pix/dinheiro
+    const pagInfo = tudoCortesia ? { pagamentos: [], falta: 0 } : montarPagamentos(valorPassar);
+    const eletronico = parseFloat(pagInfo.pagamentos.filter(p => p.tipo !== "dinheiro").reduce((s, p) => s + p.valor, 0).toFixed(2));
+    const devolvidoErro = devolvido <= 0 ? null
+      : devolvido > 1000 ? "Troco em dinheiro acima de R$ 1.000,00. Confira o valor."
+      : eletronico + 0.005 < devolvido ? "O troco em dinheiro só sai do que for passado no cartão ou no Pix."
+      : null;
     const pagOk = tudoCortesia || !pagDividido || (pagInfo.pagamentos.length > 0 && Math.abs(pagInfo.falta) <= 0.02);
     const pagTexto = tudoCortesia ? "Cortesia" : descrevePagamento(pagInfo.pagamentos, pagSalao);
     const trocoInfo = calcTroco(pagInfo.pagamentos);
@@ -9143,7 +9198,7 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
     // Travava a venda quando o operador digitava "5" e a mascara fazia
     // R$ 0,05 — com pix + dinheiro o painel dizia "fecha certo" e mesmo
     // assim o botao ficava cinza.
-    const podeConfirmar = tudoCortesia || (pagOk && !desc.erro && !gor.erro && totalComanda > 0);
+    const podeConfirmar = tudoCortesia || (pagOk && !desc.erro && !gor.erro && !devolvidoErro && totalComanda > 0);
     const qtdItensCortesia = itensComCortesia.reduce((s, it) => s + qtdCortesia(it), 0);
     return (
     <div style={{background:T.cream,minHeight:"100%"}}>
@@ -9453,7 +9508,7 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
                     style={{flex:1,minWidth:80,padding:"9px 10px",border:"1.5px solid #e0e0e0",borderRadius:9,fontSize:15,outline:"none",boxSizing:"border-box",color:"#333"}} />
                   <button onClick={()=>{
                     const outros = linhasPag.reduce((acc,l,j)=>j===i?acc:acc+parseMoedaGlobal(l.valor),0);
-                    const resto = Math.max(0, parseFloat((totalFechar-outros).toFixed(2)));
+                    const resto = Math.max(0, parseFloat((valorPassar-outros).toFixed(2)));
                     // Passa pela mascara para ficar igual ao que o usuario digita
                     setLinhasPag(ls=>ls.map((l,j)=>j===i?{...l,valor: resto>0 ? mascaraMoeda(String(Math.round(resto*100))) : ""}:l));
                   }} style={{background:"#f0f0f0",border:"none",borderRadius:8,padding:"9px 10px",fontSize:11,cursor:"pointer",color:"#555",fontWeight:700,flexShrink:0}}>resto</button>
@@ -9474,8 +9529,8 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
                     // Duas pessoas, metade cada: o caixa nao precisa fazer a conta.
                     // O ultimo lancamento absorve o centavo que sobra da divisao.
                     const n = divSalao;
-                    const parte = Math.floor((totalFechar*100)/n)/100;
-                    const valores = Array.from({length:n},(_,i)=> i===n-1 ? parseFloat((totalFechar-parte*(n-1)).toFixed(2)) : parte);
+                    const parte = Math.floor((valorPassar*100)/n)/100;
+                    const valores = Array.from({length:n},(_,i)=> i===n-1 ? parseFloat((valorPassar-parte*(n-1)).toFixed(2)) : parte);
                     setLinhasPag(valores.map((v,i)=>({ tipo: linhasPag[i]?.tipo || pagSalao, valor: mascaraMoeda(String(Math.round(v*100))) })));
                   }} style={{background:"#fef3c7",border:"1.5px solid #fcd34d",borderRadius:9,padding:"8px 12px",fontSize:12,fontWeight:700,color:"#92400e",cursor:"pointer"}}>
                     Dividir em {divSalao} partes iguais
@@ -9488,10 +9543,40 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
                 background: pagOk ? "#d1fae5" : "#fef3c7",
                 color: pagOk ? "#065f46" : "#92400e",
               }}>
-                {pagOk ? `✅ Fecha certo — ${fmtR(totalFechar)}`
+                {pagOk ? `✅ Fecha certo — ${fmtR(valorPassar)}`
                   : pagInfo.falta > 0 ? `Falta lançar ${fmtR(pagInfo.falta)}`
                   : `Passou ${fmtR(Math.abs(pagInfo.falta))} do total`}
               </div>
+            </div>
+          )}
+
+          {/* Troco em dinheiro de quem passa a mais no cartão/Pix: "conta de 50,
+              passa 55 e me volta 5". O cartão fica igual ao da maquininha e a
+              gaveta desconta o dinheiro que saiu (pedido da dona, 11/12/2026). */}
+          {mostraDevolver && (
+            <div style={{marginTop:10,paddingTop:10,borderTop:"1px dashed #eee"}}>
+              <div style={{fontSize:11,fontWeight:700,color:"#888",textTransform:"uppercase",marginBottom:4}}>💵 Troco em dinheiro</div>
+              <div style={{fontSize:11,color:"#999",marginBottom:6,lineHeight:1.4}}>Cliente vai passar a mais no cartão/Pix e levar a diferença em dinheiro da gaveta.</div>
+              <div style={{display:"flex",alignItems:"center",gap:6,flexWrap:"wrap"}}>
+                <input inputMode="decimal" value={devolverDin} placeholder="0,00"
+                  onChange={e=>setDevolverDin(mascaraMoeda(e.target.value))}
+                  style={{flex:1,minWidth:70,padding:"9px 10px",border:"1.5px solid #e0e0e0",borderRadius:9,fontSize:16,fontWeight:700,outline:"none",boxSizing:"border-box",color:"#333"}} />
+                {[5,10,20,50].map(v=>(
+                  <button key={v} onClick={()=>setDevolverDin(mascaraMoeda(String(v*100)))}
+                    style={{background:"#f0f0f0",border:"none",borderRadius:8,padding:"9px 8px",fontSize:11,cursor:"pointer",color:"#555",fontWeight:700,flexShrink:0,whiteSpace:"nowrap"}}>R$ {v}</button>
+                ))}
+                {devolvido>0&&(
+                  <button onClick={()=>setDevolverDin("")} title="Tirar o troco em dinheiro"
+                    style={{background:"#fee2e2",border:"none",borderRadius:8,padding:"9px 10px",fontSize:12,cursor:"pointer",color:"#ef4444",fontWeight:800,flexShrink:0}}>×</button>
+                )}
+              </div>
+              {devolvido>0&&(devolvidoErro
+                ? <div style={{marginTop:8,background:"#fee2e2",color:"#991b1b",borderRadius:9,padding:"8px 11px",fontSize:12,fontWeight:600}}>{devolvidoErro}</div>
+                : <div style={{marginTop:8,borderRadius:10,padding:"10px 12px",background:"#eff6ff",color:"#1e3a8a",fontSize:13,lineHeight:1.6,textAlign:"center"}}>
+                    {pagDividido ? "Cartão/Pix" : pagSalao === "pix" ? "Passar no Pix" : "Passar na maquininha"}: <strong style={{fontSize:16}}>{fmtR(pagDividido ? eletronico : valorPassar)}</strong>
+                    <br/>Devolver em dinheiro: <strong style={{fontSize:16}}>{fmtR(devolvido)}</strong>
+                    <div style={{fontSize:10.5,color:"#64748b",marginTop:2}}>A venda continua {fmtR(totalComanda)}. Sai da gaveta sozinho; não precisa lançar saída.</div>
+                  </div>)}
             </div>
           )}
 
@@ -9542,6 +9627,8 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
               total: totalComanda,
               pagamento: tudoCortesia ? "cortesia" : pagInfo.pagamentos.length === 1 ? pagInfo.pagamentos[0].tipo : "misto",
               pagamentoTexto: pagTexto,
+              pagamentos: pagInfo.pagamentos,
+              dinheiroDevolvido: devolvido,
               recebidoDinheiro: trocoInfo.recebido>0&&trocoInfo.falta===0 ? trocoInfo.recebido : 0,
               troco: trocoInfo.recebido>0&&trocoInfo.falta===0 ? trocoInfo.troco : 0,
               abertura: abertura,
@@ -9578,7 +9665,8 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
               <div class="total"><span>TOTAL</span><span>${fmtBR(totalComanda)}</span></div>
               ${gor.valor > 0 ? `<div class="linha"><span>Gorjeta${gor.texto?' ('+gor.texto+')':''}</span><span>+ ${fmtBR(gor.valor)}</span></div>
               <div class="total"><span>A PAGAR</span><span>${fmtBR(totalFechar)}</span></div>` : ''}
-              <div class="info" style="margin-top:12px">Pagamento: ${pagTexto}</div>
+              <div class="info" style="margin-top:12px">Pagamento: ${pagTexto}${devolvido > 0 ? " — " + fmtBR(valorPassar) : ""}</div>
+              ${devolvido > 0 ? `<div class="total"><span>TROCO EM DINHEIRO</span><span>${fmtBR(devolvido)}</span></div>` : ""}
               <div class="rodape">Obrigado pela visita! 🍢</div>
               <br><button onclick="window.print()">🖨️ Imprimir</button>
             </body></html>`);
@@ -9591,13 +9679,13 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
               if (parcialAtivo && !pagandoTudo) {
                 return fecharParcial({ itensSel: itensComCortesia, indices: indicesEscopo,
                   rotulo: indicesEscopo.length === 1 ? (mesa.subComandas[indicesEscopo[0]]?.label || sc.label) : "Mesa inteira",
-                  pagamentos: pagInfo.pagamentos, descInfo: descontoInfo, gorjInfo: gorjetaInfo });
+                  pagamentos: pagInfo.pagamentos, descInfo: descontoInfo, gorjInfo: gorjetaInfo, devolvido });
               }
               const cortMapa = podeDarCortesia ? selCortesia : null;
-              return fecharUma ? fecharComanda(scIdx,pagInfo.pagamentos,descontoInfo,gorjetaInfo,cortMapa) : fecharMesa(pagInfo.pagamentos,descontoInfo,gorjetaInfo,cortMapa);
+              return fecharUma ? fecharComanda(scIdx,pagInfo.pagamentos,descontoInfo,gorjetaInfo,cortMapa,devolvido) : fecharMesa(pagInfo.pagamentos,descontoInfo,gorjetaInfo,cortMapa,devolvido);
             }}
             style={{...BP2(podeConfirmar?"linear-gradient(135deg,#065f46,#10b981)":"#ccc"),flex:2,cursor:podeConfirmar?"pointer":"not-allowed"}}>
-            {tudoCortesia ? "🎁 Confirmar cortesia" : `✅ Confirmar — ${fmtR(totalFechar)}`}{parcialAtivo && !pagandoTudo ? " (parcial)" : ""}
+            {tudoCortesia ? "🎁 Confirmar cortesia" : `✅ Confirmar — ${fmtR(valorPassar)}${devolvido > 0 && !devolvidoErro ? ` (devolver ${fmtR(devolvido)})` : ""}`}{parcialAtivo && !pagandoTudo ? " (parcial)" : ""}
           </button>
         </div>
       </div>
@@ -9922,6 +10010,7 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
           <div style={{flex:1,minWidth:150,fontSize:13,color:"#065f46",fontWeight:700}}>
             ✅ Mesa {ultimaVenda.mesa} paga — {fmtR(Number(ultimaVenda.total)||0)}
             <div style={{fontSize:11,fontWeight:500,opacity:0.8}}>{ultimaVenda.pagamentoTexto || ""}</div>
+            {Number(ultimaVenda.dinheiroDevolvido) > 0 && <div style={{fontSize:13,fontWeight:800,color:"#1d4ed8"}}>💵 Devolver {fmtR(Number(ultimaVenda.dinheiroDevolvido))} em dinheiro</div>}
           </div>
           <button onClick={()=>imprimirComprovante(ultimaVenda)} style={{background:"#065f46",color:"#fff",border:"none",borderRadius:9,padding:"9px 14px",fontWeight:800,fontSize:12,cursor:"pointer",flexShrink:0}}>
             🖨️ Imprimir comprovante

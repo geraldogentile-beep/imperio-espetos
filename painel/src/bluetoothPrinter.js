@@ -550,7 +550,7 @@ class ImpressoraBT {
 
   // ── IMPRIMIR RECIBO/COMANDA P/ CAIXA ──
   // Para conferência no caixa: itens COM preços, TOTAL, forma de pagamento
-  async imprimirRecibo({ mesa, cliente, garcom, itens, total, subtotal, cortesia, desconto, descontoInfo, gorjeta, gorjetaInfo, pagamento, pagamentos, pagamentoTexto, abertura, fechamento, recebidoDinheiro, troco }) {
+  async imprimirRecibo({ mesa, cliente, garcom, itens, total, subtotal, cortesia, desconto, descontoInfo, gorjeta, gorjetaInfo, pagamento, pagamentos, pagamentoTexto, abertura, fechamento, recebidoDinheiro, troco, dinheiroDevolvido }) {
     const ab = abertura ? new Date(abertura) : new Date();
     const fe = fechamento ? new Date(fechamento) : new Date();
     const cmds = [
@@ -613,7 +613,13 @@ class ImpressoraBT {
       }
     } else if (pagamentoTexto || pagamento) {
       const pgNome = pagamentoTexto || nomePg[pagamento] || pagamento;
-      cmds.push(ALIGN_LEFT, NL, texto(`Pagamento: ${removerAcentos(String(pgNome))}`), NL);
+      // Com troco em dinheiro, o valor passado no cartao/Pix vai junto
+      const passado = Number(dinheiroDevolvido) > 0 && Array.isArray(pagamentos) && pagamentos.length === 1 ? `  R$ ${dinheiro(Number(pagamentos[0].valor) || 0)}` : "";
+      cmds.push(ALIGN_LEFT, NL, texto(`Pagamento: ${removerAcentos(String(pgNome))}${passado}`), NL);
+    }
+    // Troco em dinheiro de quem passou a mais no cartao/Pix: o caixa entrega da gaveta
+    if (Number(dinheiroDevolvido) > 0) {
+      cmds.push(ALIGN_RIGHT, SIZE_DOUBLE_H, BOLD_ON, texto(`TROCO EM DINHEIRO R$ ${dinheiro(dinheiroDevolvido)}`), NL, SIZE_NORMAL, BOLD_OFF);
     }
     // Troco: o caixa confere na hora e o cliente tambem
     if (Number(recebidoDinheiro) > 0) {

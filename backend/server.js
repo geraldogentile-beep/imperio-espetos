@@ -341,6 +341,12 @@ const VendaSalaoSchema = new mongoose.Schema({
   // recibo e ajuda a conferir a gaveta. Zero quando nao foi informado.
   recebidoDinheiro: { type: Number, default: 0, min: 0 },
   troco:            { type: Number, default: 0, min: 0 },
+  // Troco em dinheiro de quem pagou no cartão/Pix (pedido da dona, 11/12/2026):
+  // a conta é R$ 50, o cliente passa R$ 55 na maquininha e leva R$ 5 da gaveta.
+  // Os pagamentos somam total + gorjeta + isto (o cartão bate com a
+  // maquininha); o faturamento continua sendo o total e a conferência da
+  // gaveta desconta o dinheiro que saiu.
+  dinheiroDevolvido: { type: Number, default: 0, min: 0 },
   abertura: Date,
   fechamento: { type: Date, default: Date.now },
   // ── Trilha de edicao ──
@@ -457,6 +463,7 @@ const FechamentoDiaSchema = new mongoose.Schema({
     retiradas:        { type: Number, default: 0 },
     gastosDoCaixa:    { type: Number, default: 0 },
     equipeDinheiro:   { type: Number, default: 0 },      // consumo da equipe pago em dinheiro na gaveta
+    dinheiroDevolvido: { type: Number, default: 0 },     // troco em dinheiro de quem passou a mais no cartão/Pix
     esperado:         { type: Number, default: null },
     contado:          { type: Number, default: null },
     diferenca:        { type: Number, default: null },   // contado - esperado (+ sobrou, - faltou)
@@ -2278,9 +2285,19 @@ function lerFormaPagamento(tipo, cartao) {
 // Aceita o formato antigo (pagamento: "pix") e o novo (pagamentos: [{tipo, valor}]).
 // Devolve { pagamento, pagamentos } ou { erro }.
 function normalizarPagamento(body) {
-  // O cliente paga a comanda MAIS a gorjeta — e e isso que o caixa confere
-  // contra a maquininha e o extrato do pix.
-  const total = (Number(body.total) || 0) + (Number(body.gorjeta) || 0);
+  const devolvido = Math.max(0, Number(body.dinheiroDevolvido) || 0);
+  const r = pagamentosDoCorpo(body, devolvido);
+  if (r.erro || !(devolvido > 0)) return r;
+  // O troco em dinheiro sai do que foi passado no cartão/Pix
+  const eletronico = r.pagamentos.filter(p => p.tipo !== "dinheiro").reduce((s, p) => s + p.valor, 0);
+  if (eletronico + 0.005 < devolvido) return { erro: "Troco em dinheiro só vale quando o cliente passa a mais no cartão ou no Pix" };
+  return r;
+}
+function pagamentosDoCorpo(body, devolvido) {
+  // O cliente paga a comanda MAIS a gorjeta (mais o troco em dinheiro que
+  // leva de volta) — e e isso que o caixa confere contra a maquininha e o
+  // extrato do pix.
+  const total = (Number(body.total) || 0) + (Number(body.gorjeta) || 0) + devolvido;
   const lista = Array.isArray(body.pagamentos) ? body.pagamentos : null;
 
   if (!lista || !lista.length) {
@@ -2304,8 +2321,9 @@ function normalizarPagamento(body) {
     // Com gorjeta, dizer so "o total" confunde: o caixa olha a comanda e acha
     // que bate. Mostra a conta inteira.
     const gorj = Number(body.gorjeta) || 0;
-    const detalhe = gorj > 0
-      ? "comanda R$ " + (Number(body.total) || 0).toFixed(2) + " + gorjeta R$ " + gorj.toFixed(2) + " = R$ " + total.toFixed(2)
+    const detalhe = gorj > 0 || devolvido > 0
+      ? "comanda R$ " + (Number(body.total) || 0).toFixed(2) + (gorj > 0 ? " + gorjeta R$ " + gorj.toFixed(2) : "") +
+        (devolvido > 0 ? " + troco em dinheiro R$ " + devolvido.toFixed(2) : "") + " = R$ " + total.toFixed(2)
       : "R$ " + total.toFixed(2);
     return { erro: "A soma dos pagamentos (R$ " + soma.toFixed(2) + ") nao bate com o valor a pagar (" + detalhe + ")" };
   }
@@ -2318,6 +2336,28 @@ function normalizarPagamento(body) {
     else agrupado.push({ ...p });
   }
   return { pagamento: agrupado.length === 1 ? agrupado[0].tipo : "misto", pagamentos: agrupado };
+}
+
+// Troco em dinheiro de quem passou a mais no cartão/Pix. O teto pega dedo
+// errado (500 no lugar de 5). Que ele caiba no que foi pago no cartão/Pix,
+// quem confere é o normalizarPagamento.
+function normalizarDevolvido(body) {
+  const v = Number(body.dinheiroDevolvido) || 0;
+  if (v < 0) return { erro: "Troco em dinheiro negativo" };
+  if (v > 1000) return { erro: "Troco em dinheiro acima de R$ 1.000,00. Confira o valor." };
+  return { dinheiroDevolvido: parseFloat(v.toFixed(2)) };
+}
+// Na nota, o troco em dinheiro não é venda: sai dos pagamentos eletrônicos
+// (do maior para o menor) antes de ir para o provedor.
+function tirarDevolvido(pagamentos, devolvido) {
+  let resto = Math.round(devolvido * 100);
+  const lista = (pagamentos || []).map(p => ({ ...p, c: Math.round((Number(p.valor) || 0) * 100) }));
+  for (const p of lista.filter(x => x.tipo !== "dinheiro").sort((a, b) => b.c - a.c)) {
+    const tira = Math.min(resto, p.c);
+    p.c -= tira; resto -= tira;
+    if (!resto) break;
+  }
+  return lista.filter(p => p.c > 0).map(({ c, ...p }) => ({ ...p, valor: c / 100 }));
 }
 
 // Troco: o cliente entregou X em dinheiro; a parte em dinheiro da comanda e
@@ -2353,6 +2393,10 @@ app.post("/vendas-salao", authMiddleware(["dono"]), async (req, res) => {
   const gor = normalizarGorjeta(req.body);
   if (gor.erro) return res.status(400).json({ erro: gor.erro });
 
+  const dev = normalizarDevolvido(req.body);
+  if (dev.erro) return res.status(400).json({ erro: dev.erro });
+  if (tudoCortesia && dev.dinheiroDevolvido > 0) return res.status(400).json({ erro: "Comanda toda em cortesia não tem troco em dinheiro" });
+
   // Comanda toda em cortesia: ninguém pagou nada, não há forma de pagamento
   const pag = tudoCortesia ? { pagamento: "cortesia", pagamentos: [] } : normalizarPagamento(req.body);
   if (pag.erro) return res.status(400).json({ erro: pag.erro });
@@ -2375,7 +2419,7 @@ app.post("/vendas-salao", authMiddleware(["dono"]), async (req, res) => {
   try {
     const { liberarMesa: _ignorar, rodadasPagas: _rodadas, ...corpo } = req.body;
     const venda = await VendaSalaoDB.create({
-      ...corpo, itens: cort.itens, cortesia: cort.cortesia, ...desc, ...gor,
+      ...corpo, itens: cort.itens, cortesia: cort.cortesia, ...desc, ...gor, dinheiroDevolvido: dev.dinheiroDevolvido,
       pagamento: pag.pagamento, pagamentos: pag.pagamentos,
       recebidoDinheiro: trc.recebidoDinheiro, troco: trc.troco,
     });
@@ -2467,6 +2511,9 @@ app.put("/vendas-salao/:id", authMiddleware(["dono"]), async (req, res) => {
     if (desc.erro) return res.status(400).json({ erro: desc.erro });
     const gor = normalizarGorjeta(corpo);
     if (gor.erro) return res.status(400).json({ erro: gor.erro });
+    const dev = normalizarDevolvido(corpo);
+    if (dev.erro) return res.status(400).json({ erro: dev.erro });
+    corpo.dinheiroDevolvido = dev.dinheiroDevolvido;
     const pag = normalizarPagamento(corpo);
     if (pag.erro) return res.status(400).json({ erro: pag.erro });
 
@@ -2474,6 +2521,9 @@ app.put("/vendas-salao/:id", authMiddleware(["dono"]), async (req, res) => {
     // total velho (24/11 e 26/11/2026: R$ 2 e R$ 1 a mais no faturamento, e a
     // nota recusava "pagamentos menores que o valor da nota")
     Object.assign(novo, desc, gor, { total, pagamento: pag.pagamento, pagamentos: pag.pagamentos });
+    // Só entra quando mudou: venda antiga não tem o campo e a trilha diria
+    // que alguém mexeu nele
+    if (dev.dinheiroDevolvido !== (Number(venda.dinheiroDevolvido) || 0)) novo.dinheiroDevolvido = dev.dinheiroDevolvido;
   }
   if (typeof req.body.cliente === "string") novo.cliente = req.body.cliente.trim().slice(0, 120);
   if (req.body.mesa !== undefined) {
@@ -3918,6 +3968,8 @@ async function resumoDoPeriodo(inicio, fim) {
   const totalGorjetas = vendasHoje.reduce((s, v) => s + (Number(v.gorjeta) || 0), 0);
   // Cortesia nao e faturamento nem entrou no caixa: so mostra quanto a casa deu
   const totalCortesias = vendasHoje.reduce((s, v) => s + (Number(v.cortesia) || 0), 0);
+  // Troco em dinheiro de quem passou a mais no cartão/Pix: saiu da gaveta
+  const totalDevolvido = vendasHoje.reduce((s, v) => s + (Number(v.dinheiroDevolvido) || 0), 0);
 
   // Por forma de pagamento. Comanda dividida entra em cada forma pelo valor
   // que coube a ela. O dinheiro já é líquido do troco (o que ficou na gaveta).
@@ -3955,7 +4007,7 @@ async function resumoDoPeriodo(inicio, fim) {
   Object.values(gMap).forEach(g => { g.gorjeta = parseFloat(g.gorjeta.toFixed(2)); });
   const porGarcom = Object.values(gMap).sort((a, b) => b.total - a.total);
 
-  return { pedidosHoje, vendasHoje, totalDelivery, totalSalao, totalGorjetas, totalCortesias, porPagamento, deliverySemForma, dinheiroSalao, dinheiroDelivery, porGarcom };
+  return { pedidosHoje, vendasHoje, totalDelivery, totalSalao, totalGorjetas, totalCortesias, totalDevolvido, porPagamento, deliverySemForma, dinheiroSalao, dinheiroDelivery, porGarcom };
 }
 
 // Conferência da gaveta do período: fundo de abertura + dinheiro das vendas
@@ -3982,13 +4034,18 @@ async function conferenciaDoCaixa(inicio, fim, resumo) {
     retiradas: soma(retiradas),
     gastosDoCaixa: soma(gastos),
     equipeDinheiro: arred(equipe.reduce((s, r) => s + valorEfetivo(r), 0)),
+    dinheiroDevolvido: arred(resumo.totalDevolvido || 0),
     movimentos: [
       ...movimentos.filter(m => m.tipo !== "abertura").map(m => ({ id: m._id, tipo: m.tipo, valor: m.valor, motivo: m.motivo, data: m.data })),
       ...gastos.map(g => ({ id: g._id, tipo: "gasto", valor: g.valor, motivo: [g.tipo, g.descricao].filter(Boolean).join(" — "), data: g.data })),
       ...equipe.map(r => ({ id: r._id, tipo: "equipe", valor: valorEfetivo(r), motivo: `Consumo da equipe pago: ${r.pessoa || "sem nome"}`, data: r.pagoEm })),
+      ...(resumo.vendasHoje || []).filter(v => Number(v.dinheiroDevolvido) > 0).map(v => ({
+        id: v._id, tipo: "devolvido", valor: arred(v.dinheiroDevolvido),
+        motivo: `Troco em dinheiro · ${v.mesa ? "mesa " + v.mesa : "salão"}${v.cliente && v.cliente !== "—" ? " (" + v.cliente + ")" : ""}`, data: v.fechamento,
+      })),
     ].sort((a, b) => new Date(a.data) - new Date(b.data)),
   };
-  const base = (c.abertura || 0) + c.dinheiroSalao + c.reforcos + c.equipeDinheiro - c.retiradas - c.gastosDoCaixa;
+  const base = (c.abertura || 0) + c.dinheiroSalao + c.reforcos + c.equipeDinheiro - c.retiradas - c.gastosDoCaixa - c.dinheiroDevolvido;
   c.esperadoSemDelivery = arred(base);
   c.esperadoComDelivery = arred(base + c.dinheiroDelivery);
   return c;
@@ -4119,7 +4176,7 @@ app.post("/fechamento-dia", authMiddleware(["dono"]), async (req, res) => {
       porGarcom,
       caixa: {
         abertura: c.abertura, dinheiroSalao: c.dinheiroSalao, dinheiroDelivery: c.dinheiroDelivery, deliveryNaGaveta: naGaveta,
-        reforcos: c.reforcos, retiradas: c.retiradas, gastosDoCaixa: c.gastosDoCaixa, equipeDinheiro: c.equipeDinheiro,
+        reforcos: c.reforcos, retiradas: c.retiradas, gastosDoCaixa: c.gastosDoCaixa, equipeDinheiro: c.equipeDinheiro, dinheiroDevolvido: c.dinheiroDevolvido,
         esperado, contado: contadoN, diferenca: contadoN === null ? null : arred(contadoN - esperado),
         movimentos: c.movimentos,
       },
@@ -5277,9 +5334,10 @@ async function emitirUmaNota({ vendaId, pedidoId, cpfCliente, cfg, usuario }) {
   // Registra a nota como "processando" ANTES de chamar o provedor.
   // Se a chamada cair no meio, fica o rastro em vez de sumir.
   // Pagamentos como a NFC-e precisa (sem gorjeta; o adaptador ajusta)
-  const pagamentos = vendaId
+  let pagamentos = vendaId
     ? (Array.isArray(origem.pagamentos) && origem.pagamentos.length ? origem.pagamentos : [{ tipo: origem.pagamento, valor: origem.total }])
     : (origem.pagamento ? [{ tipo: origem.pagamento, cartao: origem.cartao || "", valor: origem.total }] : []);
+  if (vendaId && Number(origem.dinheiroDevolvido) > 0) pagamentos = tirarDevolvido(pagamentos, Number(origem.dinheiroDevolvido));
   if (!pagamentos.length) {
     return { http: 400, corpo: { erro: "Marque a forma de pagamento do pedido antes de emitir a nota." } };
   }
@@ -6015,7 +6073,7 @@ app.get("/health", (req, res) => res.json({
   // O que este servidor já sabe fazer. O painel sai no Vercel na hora e o
   // servidor só reinicia depois do fechamento: até lá o painel esconde o que
   // o servidor velho recusaria (a cortesia, 09/12/2026).
-  recursos: ["cortesia"],
+  recursos: ["cortesia", "dinheiroDevolvido"],
 }));
 
 // ── START ─────────────────────────────────────────────────────
