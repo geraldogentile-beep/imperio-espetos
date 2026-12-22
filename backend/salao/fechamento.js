@@ -12,7 +12,9 @@
 // Mesma chave do painel: item + variacao
 export const chaveItem = (it) => String(it?.id) + "|" + (it?.variacao || "");
 
-const vazia = (sc) => !(sc.itens || []).length && !(sc.rodadas || []).length;
+// Rodada que o dono esvaziou pelo ✏️ continua gravada (o estoque devolve por
+// ela), mas não tem o que cobrar: não segura a mesa ocupada.
+const vazia = (sc) => !(sc.itens || []).length && !(sc.rodadas || []).some(r => (r.itens || []).length);
 
 export function mesaZeradaServidor(dados) {
   const base = {
@@ -52,7 +54,11 @@ export function aplicarPagamentoNaMesa(dados, { modo, scIds }, pagos) {
     return { ...sc, rodadas, itens: tirar(sc.itens) };
   });
 
-  if (modo === "parcial") return { ...dados, subComandas };
+  if (modo === "parcial") {
+    // Pagou tudo o que tinha, item a item: a mesa não fica "ocupada" vazia
+    if (subComandas.every(vazia)) return mesaZeradaServidor(dados);
+    return { ...dados, subComandas };
+  }
 
   // Mesa ou comanda paga: a comanda que ficou vazia sai. Se sobrou item nela,
   // foi lancado depois do pagamento e continua em aberto.

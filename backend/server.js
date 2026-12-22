@@ -11,7 +11,7 @@ import * as focus from "./fiscal/focusnfe.js";
 import * as sefapr from "./fiscal/sefapr.js";
 import { aplicarPagamentoNaMesa, mesaZeradaServidor } from "./salao/fechamento.js";
 import { transferirMesa } from "./salao/transferencia.js";
-import { decidirVirada } from "./salao/virada.js";
+import { decidirVirada, temItensNaMesa } from "./salao/virada.js";
 import { ehMontado, opcoesMontado, lerItemMontado, textoMontado } from "./cardapio/montado.js";
 import { EQUIPE_PADRAO, calcularConsumo, valorEfetivo } from "./salao/equipe.js";
 import { validarProducao, custoDaProducao, resumoProducoes, unidadeDe } from "./estoque/producao.js";
@@ -1683,10 +1683,16 @@ app.put("/auth/pins", authMiddleware(["dono"]), async (req, res) => {
   // Iguais, o login de salao nunca seria alcancado: o do adm casa primeiro
   const novoDono = dono || (await getPinsAdmin()).dono;
   const novoGarcom = garcom || (await getPinsAdmin()).garcom;
+  const PIN_EM_USO = "Esse PIN já está sendo utilizado. Escolha outro.";
   if (novoDono === novoGarcom) {
-    return res.status(400).json({ erro: "Os dois PINs não podem ser iguais." });
+    return res.status(400).json({ erro: PIN_EM_USO });
   }
   try {
+    // PIN de um garçom (ativo ou não) também não serve: o login confere o do
+    // adm primeiro, e o garçom passaria a entrar como dono.
+    for (const p of [dono, garcom].filter(Boolean)) {
+      if (await GarcomDB.exists({ pin: p })) return res.status(400).json({ erro: PIN_EM_USO });
+    }
     const atual = await ConfigDB.findOne({ chave: "pins" });
     const pins = atual?.valor || {};
     if (dono) pins.dono = dono;
@@ -2488,6 +2494,10 @@ app.put("/vendas-salao/:id", authMiddleware(["dono"]), async (req, res) => {
   if (venda.notaFiscalStatus === "autorizada") {
     return res.status(409).json({ erro: "Essa venda ja tem nota fiscal autorizada. Cancele a nota antes de corrigir a venda." });
   }
+  // Em processamento a nota pode ja estar autorizada na SEFAZ com o valor antigo
+  if (venda.notaFiscalStatus === "processando") {
+    return res.status(409).json({ erro: "A nota fiscal desta venda esta em processamento. Use \"Consultar\" na nota antes de corrigir a venda." });
+  }
 
   // O subtotal e a cortesia vêm da venda: os itens nao mudam, entao eles nao mudam.
   const subtotal = Number(venda.subtotal) > 0 ? Number(venda.subtotal) : Number(venda.total) || 0;
@@ -2565,6 +2575,9 @@ app.delete("/vendas-salao/:id", authMiddleware(["dono"]), async (req, res) => {
     // Mesma razao do PUT: a nota ja esta na SEFAZ.
     if (venda.notaFiscalStatus === "autorizada") {
       return res.status(409).json({ erro: "Essa venda ja tem nota fiscal autorizada. Cancele a nota antes de excluir a venda." });
+    }
+    if (venda.notaFiscalStatus === "processando") {
+      return res.status(409).json({ erro: "A nota fiscal desta venda esta em processamento. Use \"Consultar\" na nota antes de excluir a venda." });
     }
     await VendaSalaoDB.findByIdAndDelete(req.params.id);
     // Devolve ao estoque o que esta venda tinha baixado. Antes a quantidade
@@ -2890,7 +2903,11 @@ function sanitizarEstoque(body) {
 
 app.put("/estoque/:id", authMiddleware(["dono"]), async (req, res) => {
   try {
-    const item = await EstoqueDB.findByIdAndUpdate(req.params.id, sanitizarEstoque(req.body), { new: true, runValidators: true }).lean();
+    // O saldo só muda por entrada, ajuste, perda, produção ou venda, que deixam
+    // movimentação. Antes, editar o custo ou o mínimo regravava a quantidade
+    // que a tela tinha lido ao abrir e desfazia as baixas da noite.
+    const { quantidade: _saldo, alertaEnviado: _alerta, ...campos } = req.body || {};
+    const item = await EstoqueDB.findByIdAndUpdate(req.params.id, sanitizarEstoque(campos), { new: true, runValidators: true }).lean();
     if (!item) return res.status(404).json({ erro: "Item não encontrado" });
     if (!(item.cardapioNomes || []).length && (await ligarEstoquePorNome()).length) return res.json(await EstoqueDB.findById(item._id).lean());
     res.json(item);
@@ -5625,6 +5642,12 @@ app.post("/notas/:id/cancelar", authMiddleware(["dono"]), async (req, res) => {
 
 // ── RESET (apagar dados de teste) ────────────────────────────
 app.post("/reset/dados-teste", authMiddleware(["dono"]), async (req, res) => {
+  // O botão "Zerar dados de teste" estava no painel de produção e apagava as
+  // vendas, fechamentos e movimentações REAIS (auditoria de 21/12/2026). Só
+  // roda num servidor de teste que liga isto de propósito.
+  if (process.env.PERMITIR_RESET_DADOS !== "1") {
+    return res.status(403).json({ erro: "Desativado: este servidor guarda os dados reais da casa." });
+  }
   const { confirmar } = req.body;
   if (confirmar !== "CONFIRMAR_RESET") return res.status(400).json({ erro: "Confirmação incorreta" });
   try {
@@ -5901,9 +5924,14 @@ app.delete("/mesas/:mesaId", authMiddleware(["dono", "garcom"]), async (req, res
 app.delete("/mesas", authMiddleware(["dono"]), async (req, res) => {
   if (!mongoPronto()) return res.status(503).json({ erro: "Banco indisponivel" });
   try {
-    const r = await MesaSalaoDB.deleteMany({ dataStr: diaOperacional() });
-    console.log(`Salao do dia zerado por ${req.user?.nome || req.user?.role}: ${r.deletedCount} mesas`);
-    res.json({ ok: true, removidas: r.deletedCount });
+    // Mesa com algo para cobrar fica: o "Zerar operação" do painel apagava a
+    // comanda aberta sem venda e sem registro (auditoria de 21/12/2026).
+    const doDia = await MesaSalaoDB.find({ dataStr: diaOperacional() }).select("_id mesaId dados").lean();
+    const mantidas = doDia.filter(m => temItensNaMesa(m.dados)).map(m => m.mesaId);
+    const vazias = doDia.filter(m => !temItensNaMesa(m.dados)).map(m => m._id);
+    const r = await MesaSalaoDB.deleteMany({ _id: { $in: vazias } });
+    console.log(`Salao do dia zerado por ${req.user?.nome || req.user?.role}: ${r.deletedCount} mesas${mantidas.length ? ` (mantidas com consumo: ${mantidas.join(", ")})` : ""}`);
+    res.json({ ok: true, removidas: r.deletedCount, mantidas });
   } catch (e) {
     console.error("Erro ao zerar mesas:", e.message);
     res.status(500).json({ erro: "Erro ao zerar as mesas" });

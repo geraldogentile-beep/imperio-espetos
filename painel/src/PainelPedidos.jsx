@@ -1007,14 +1007,16 @@ function BotaoEmitirNota({ venda, onEmitido }) {
         body: JSON.stringify({ vendaId: venda._id, cpfCliente: cpf.replace(/\D/g, "") }),
       });
       const d = await r.json().catch(() => ({}));
-      if (r.ok) {
-        setPedindoCpf(false);
-        avisarPai("autorizada", d.notaId);
-      } else if (r.status === 202) {
+      // 202 também é r.ok: tem que vir antes, senão a nota em processamento
+      // aparecia como autorizada e sumia o "Consultar"
+      if (r.status === 202) {
         // Resultado incerto: nao emitir de novo antes de consultar
         setPedindoCpf(false);
         setAviso(d.erro || "Nota em processamento.");
         avisarPai("processando", d.notaId);
+      } else if (r.ok) {
+        setPedindoCpf(false);
+        avisarPai("autorizada", d.notaId);
       } else {
         const det = d.faltando?.length ? " Falta: " + d.faltando.join(", ")
                   : d.detalhes?.length ? " " + d.detalhes.join("; ") : "";
@@ -2966,6 +2968,11 @@ function Estoque({ backendUrl, cardapio = [] }) {
   const [refProd, setRefProd] = useState(hojeISO);
   const [relProd, setRelProd] = useState(null);
   const salvarPrecoTimer = useRef(null);
+  // O que está sendo digitado no formador de preço do item aberto. Antes o
+  // campo mostrava sempre o valor do banco e cada tecla caía em cima dele:
+  // R$ 3,88 + "420" gravava R$ 38,80 (auditoria de 21/12/2026).
+  const [rascunhoPreco, setRascunhoPreco] = useState({});
+  useEffect(() => { setRascunhoPreco({}); }, [selItem?._id]);
   // Limpa o timer de debounce ao desmontar
   useEffect(() => () => { if (salvarPrecoTimer.current) clearTimeout(salvarPrecoTimer.current); }, []);
 
@@ -3047,11 +3054,14 @@ function Estoque({ backendUrl, cardapio = [] }) {
         precoVendaAtual: parseMoedaGlobal(editando.precoVendaAtual),
         margemDesejada:  parsePct(editando.margemDesejada),
         // Digitado com vírgula ("0,4") parava no parseFloat e virava 1
-        quantidade:      lerDecimal(editando.quantidade) || 0,
         minimo:          lerDecimal(editando.minimo) || 0,
         consumoPorVenda: lerDecimal(editando.consumoPorVenda) || 1,
       };
       if(!String(editando.nome||"").trim()){ setSaving(false); return showMsg("O nome não pode ficar em branco.","erro"); }
+      // O saldo não vai: a tela tem o número de quando abriu, e gravar por cima
+      // desfazia as baixas da noite (auditoria de 21/12/2026). Saldo muda por
+      // entrada, ajuste ou perda.
+      delete body.quantidade; delete body.alertaEnviado;
       const r = await authFetch(backendUrl+`/estoque/${editando._id}`,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
       if(!r.ok){ const e = await r.json().catch(()=>({})); setSaving(false); return showMsg(e.erro||"Erro ao salvar.","erro"); }
       showMsg("✅ Alterações salvas!");
@@ -3528,9 +3538,9 @@ function Estoque({ backendUrl, cardapio = [] }) {
             {/* Formador de preço */}
             {(it.custoPorUnidade>0||it.margemDesejada>0)&&(
               <FormadorPreco
-                custo={it.custoPorUnidade||0}
-                margem={it.margemDesejada||0}
-                precoVenda={it.precoVendaAtual||0}
+                custo={rascunhoPreco.custoPorUnidade ?? (it.custoPorUnidade||0)}
+                margem={rascunhoPreco.margemDesejada ?? (it.margemDesejada||0)}
+                precoVenda={rascunhoPreco.precoVendaAtual ?? (it.precoVendaAtual||0)}
                 consumoPorVenda={it.consumoPorVenda||1}
                 cardapioNomes={it.cardapioNomes||[]}
                 cardapio={cardapio}
@@ -3539,6 +3549,7 @@ function Estoque({ backendUrl, cardapio = [] }) {
                   // Debounce: antes disparava 1 PUT + 1 GET por tecla digitada.
                   // E parseFloat("R$ 12,50") era NaN -> gravava 0.
                   const valorNum = campo === "margemDesejada" ? parsePct(val) : parseMoedaGlobal(val);
+                  setRascunhoPreco(r => ({ ...r, [campo]: val }));
                   if (salvarPrecoTimer.current) clearTimeout(salvarPrecoTimer.current);
                   salvarPrecoTimer.current = setTimeout(async () => {
                     try {
@@ -4019,89 +4030,6 @@ function Estoque({ backendUrl, cardapio = [] }) {
   );
 }
 
-// ── RESET DE DADOS ────────────────────────────────────────────
-function ResetDados({ backendUrl }) {
-  const [etapa, setEtapa] = useState(0); // 0=botão, 1=aviso, 2=confirmação
-  const [digitado, setDigitado] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [resultado, setResultado] = useState(null);
-  const SENHA = "LIMPAR TUDO";
-
-  async function confirmarReset() {
-    if (digitado !== SENHA) return;
-    setLoading(true);
-    try {
-      const r = await authFetch(backendUrl +"/reset/dados-teste", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ confirmar: "CONFIRMAR_RESET" }),
-      });
-      const data = await r.json();
-      if (!r.ok) { setResultado({ erro: data.erro }); return; }
-      setResultado(data);
-      setEtapa(0); setDigitado("");
-    } catch { setResultado({ erro: "Erro de conexão." }); }
-    setLoading(false);
-  }
-
-  if (resultado) return (
-    <div style={{ background: resultado.erro ? "#fee2e2" : "#d1fae5", borderRadius: 14, padding: 16, border: `1.5px solid ${resultado.erro ? "#ef4444" : "#10b981"}` }}>
-      {resultado.erro
-        ? <><div style={{ fontWeight: 700, fontSize: 14, color: "#991b1b", marginBottom: 4 }}>❌ {resultado.erro}</div></>
-        : <>
-          <div style={{ fontWeight: 700, fontSize: 14, color: "#065f46", marginBottom: 8 }}>✅ Dados de teste removidos com sucesso!</div>
-          <div style={{ fontSize: 12, color: "#065f46" }}>
-            {Object.entries(resultado.apagados||{}).map(([k,v])=>(
-              <div key={k}>• {v} {k} removidos</div>
-            ))}
-          </div>
-          <div style={{ fontSize: 11, color: "#065f46", marginTop: 6, fontStyle: "italic" }}>Mantidos: {resultado.mantidos}</div>
-        </>
-      }
-      <button onClick={()=>setResultado(null)} style={{ marginTop: 10, background: "#fff", border: "none", borderRadius: 8, padding: "6px 14px", fontSize: 13, fontWeight: 600, cursor: "pointer" }}>Fechar</button>
-    </div>
-  );
-
-  return (
-    <div style={{ background: "#fff", borderRadius: 14, padding: 16, boxShadow: "0 2px 10px rgba(0,0,0,0.07)", border: "1.5px solid #fee2e2" }}>
-      <div style={{ fontSize: 13, fontWeight: 700, color: "#991b1b", marginBottom: 6 }}>🗑️ Zerar dados de teste</div>
-      <div style={{ fontSize: 12, color: "#888", marginBottom: 12 }}>
-        Remove todos os pedidos, vendas e histórico gerados durante os testes. Mantém cardápio, configurações, garçons, cupons e estoque.
-      </div>
-
-      {etapa === 0 && (
-        <button onClick={() => setEtapa(1)} style={{ background: "#fee2e2", color: "#991b1b", border: "1.5px solid #ef4444", borderRadius: 10, padding: "9px 18px", fontWeight: 700, fontSize: 13, cursor: "pointer" }}>
-          🗑️ Iniciar limpeza
-        </button>
-      )}
-
-      {etapa === 1 && (
-        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-          <div style={{ background: "#fef3c7", borderRadius: 10, padding: "10px 12px", fontSize: 12, color: "#92400e", fontWeight: 600 }}>
-            ⚠️ Esta ação não pode ser desfeita. Todos os dados de teste serão permanentemente removidos.
-          </div>
-          <div style={{ display: "flex", gap: 8 }}>
-            <button onClick={() => setEtapa(2)} style={{ flex: 1, background: "#ef4444", color: "#fff", border: "none", borderRadius: 10, padding: "10px 0", fontWeight: 700, fontSize: 13, cursor: "pointer" }}>Entendi, continuar</button>
-            <button onClick={() => setEtapa(0)} style={{ flex: 1, background: "#f0f0f0", color: "#555", border: "none", borderRadius: 10, padding: "10px 0", fontWeight: 600, fontSize: 13, cursor: "pointer" }}>Cancelar</button>
-          </div>
-        </div>
-      )}
-
-      {etapa === 2 && (
-        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-          <div style={{ fontSize: 12, color: "#888" }}>Digite <strong style={{ color: "#ef4444" }}>{SENHA}</strong> para confirmar:</div>
-          <input value={digitado} onChange={e => setDigitado(e.target.value)} placeholder={SENHA} style={{ width: "100%", padding: "9px 12px", border: `1.5px solid ${digitado === SENHA ? "#10b981" : "#e0e0e0"}`, borderRadius: 8, fontSize: 13, outline: "none", boxSizing: "border-box" }} />
-          <div style={{ display: "flex", gap: 8 }}>
-            <button onClick={confirmarReset} disabled={digitado !== SENHA || loading} style={{ flex: 2, background: digitado === SENHA ? "#ef4444" : "#ccc", color: "#fff", border: "none", borderRadius: 10, padding: "10px 0", fontWeight: 700, fontSize: 13, cursor: digitado === SENHA ? "pointer" : "not-allowed" }}>
-              {loading ? "Removendo..." : "🗑️ Confirmar limpeza"}
-            </button>
-            <button onClick={() => { setEtapa(0); setDigitado(""); }} style={{ flex: 1, background: "#f0f0f0", color: "#555", border: "none", borderRadius: 10, padding: "10px 0", fontWeight: 600, fontSize: 13, cursor: "pointer" }}>Cancelar</button>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
 // ── ABA CONFIGURAÇÕES ─────────────────────────────────────────
 function Configuracoes({ config, onSave, statusLoja, garcons, onReloadGarcons }) {
   const [cfg, setCfg] = useState(config);
@@ -4251,9 +4179,6 @@ function Configuracoes({ config, onSave, statusLoja, garcons, onReloadGarcons })
           </div>
         </div>
       )}
-
-      {/* RESET DE DADOS */}
-      {subAba === "geral" && <ResetDados backendUrl={BACKEND_URL} />}
 
       <button onClick={salvar} disabled={saving} style={{ background: saved ? "#10b981" : saving ? "#aaa" : "linear-gradient(135deg,#7b1a0a,#c0392b)", color: "#fff", border: "none", borderRadius: 12, padding: "13px 0", fontWeight: 800, fontSize: 15, cursor: saving ? "not-allowed" : "pointer", transition: "all 0.2s" }}>
         {saved ? "✅ Salvo!" : saving ? "Salvando..." : "💾 Salvar configurações"}
@@ -5113,7 +5038,10 @@ function LancamentoGastos({ mes, setMes }) {
     try {
       // Gasto de hoje leva a hora de agora: assim cai no período de caixa
       // aberto (a conferência da gaveta conta por instante, não por dia).
-      const data = form.data === hojeISO() ? new Date().toISOString() : form.data + "T12:00:00-03:00";
+      // Na correção, o dia que não mudou mantém a hora original: regravar
+      // "agora" ou 12:00 tirava o gasto da gaveta da conferência do caixa.
+      const data = editando && form.dataOriginal && diaBR(form.dataOriginal) === form.data ? form.dataOriginal
+        : form.data === hojeISO() ? new Date().toISOString() : form.data + "T12:00:00-03:00";
       const corpo = { data, tipo, valor, descricao: form.descricao.trim(), doCaixa: !!form.doCaixa };
       const r = await authFetch(BACKEND_URL + (editando ? "/despesas/" + editando : "/despesas"), {
         method: editando ? "PUT" : "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(corpo),
@@ -5131,7 +5059,7 @@ function LancamentoGastos({ mes, setMes }) {
   function editar(d) {
     const tipoConhecido = TIPOS_GASTO.includes(d.tipo);
     setEditando(d._id);
-    setForm({ data: diaBR(d.data), tipo: tipoConhecido ? d.tipo : "Outro", tipoOutro: tipoConhecido ? "" : d.tipo, valor: moedaDeNumero(d.valor), descricao: d.descricao || "", doCaixa: !!d.doCaixa });
+    setForm({ data: diaBR(d.data), dataOriginal: d.data, tipo: tipoConhecido ? d.tipo : "Outro", tipoOutro: tipoConhecido ? "" : d.tipo, valor: moedaDeNumero(d.valor), descricao: d.descricao || "", doCaixa: !!d.doCaixa });
     topo.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
   async function excluir(d) {
@@ -6223,7 +6151,6 @@ function Relatorios({ pedidos, taxaEntrega = TAXA_ENTREGA_PADRAO, faturadoSalao 
   const [mesRel, setMesRel] = useState(mesAtual);   // Gastos e relatório do mês andam juntos
   const [vendaAberta, setVendaAberta] = useState(null);
   const [corrigindo, setCorrigindo] = useState(null);   // _id da venda em correcao
-  const [zerarAberto, setZerarAberto] = useState(false);
   const [relGarcons, setRelGarcons] = useState([]);
   const [loadingGarcons, setLoadingGarcons] = useState(false);
   const [relLucro, setRelLucro] = useState(null);
@@ -6519,49 +6446,6 @@ function Relatorios({ pedidos, taxaEntrega = TAXA_ENTREGA_PADRAO, faturadoSalao 
             <Metrica icon="💰" label="Total das vendas" valor={fmtBR(vendasLista.reduce((s, v) => s + (Number(v.total) || 0), 0))} sub="comandas fechadas" cor="#10b981" />
             <Metrica icon="🧑‍🍳" label="Garçons" valor={[...new Set(vendasLista.map(v=>v.garcom).filter(g=>g && g!=="—"))].length || "—"} cor="#3b82f6" />
           </div>
-
-          {/* Botão zerar operação */}
-          <div style={{ background: "#fff", borderRadius: 14, padding: "14px 16px", boxShadow: "0 2px 10px rgba(0,0,0,0.07)" }}>
-            <div style={{ fontSize: 13, fontWeight: 700, color: "#333", marginBottom: 6 }}>🔄 Fechar turno</div>
-            <div style={{ fontSize: 12, color: "#888", marginBottom: 10 }}>Todas as vendas já estão salvas no banco de dados. Ao fechar o turno, a tela é resetada para o próximo dia — sem perder nenhum dado.</div>
-            {!zerarAberto ? (
-              <button onClick={() => setZerarAberto(true)} style={{ background: "#fee2e2", color: "#ef4444", border: "1.5px solid #ef4444", borderRadius: 10, padding: "9px 20px", fontWeight: 700, fontSize: 13, cursor: "pointer" }}>
-                🔄 Zerar operação
-              </button>
-            ) : (
-              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                <div style={{ background: "#fef3c7", borderRadius: 8, padding: "8px 12px", fontSize: 12, color: "#92400e", fontWeight: 600 }}>
-                  ⚠️ Esta ação não pode ser desfeita. Tem certeza?
-                </div>
-                <div style={{ display: "flex", gap: 8 }}>
-                  <button onClick={async () => {
-                    // Zera histórico de vendas
-                    if (setHistoricoSalao) setHistoricoSalao([]);
-                    // Zera faturamento acumulado
-                    if (setFaturadoSalaoRel) setFaturadoSalaoRel(0);
-                    // Libera todas as mesas
-                    if (setMesasSalaoRel) setMesasSalaoRel(p => [...MESAS_ESPECIAIS_BASE, ...p.filter(m=>!m.tipo).map((_,i)=>initMesa(i))]);
-                    // Zera tambem no servidor: sem isso o poll traz o salao
-                    // inteiro de volta em 5 segundos.
-                    try { await authFetch(BACKEND_URL + "/mesas", { method: "DELETE" }); } catch {}
-                    // Limpa localStorage do salão
-                    try {
-                      localStorage.removeItem("imperio_faturado_salao");
-                      localStorage.removeItem("imperio_mesas_salao");
-                      localStorage.removeItem("imperio_historico_salao");
-                      localStorage.removeItem("imperio_faturado_dia");
-                      localStorage.removeItem("imperio_mesas_dia");
-                      localStorage.removeItem("imperio_historico_dia");
-                    } catch {}
-                    setZerarAberto(false);
-                  }} style={{ flex: 1, background: "#ef4444", color: "#fff", border: "none", borderRadius: 10, padding: "10px 0", fontWeight: 800, fontSize: 13, cursor: "pointer" }}>✅ Confirmar</button>
-                  <button onClick={() => setZerarAberto(false)} style={{ flex: 1, background: "#f0f0f0", color: "#555", border: "none", borderRadius: 10, padding: "10px 0", fontWeight: 700, fontSize: 13, cursor: "pointer" }}>Cancelar</button>
-                </div>
-              </div>
-            )}
-          </div>
-
-
 
           {/* Emissão de NFC-e em lote */}
           {elegiveisLote.length > 0 && (
@@ -7393,7 +7277,6 @@ function rotuloComanda(sc) {
   return nome ? `${sc.label} · ${nome}` : (sc?.label || "");
 }
 // O que uma mesa perde quando volta a ficar livre sem passar pelo initMesa
-const MESA_LIBERADA = { status:"livre", abertura:null, garcom:"", solicitadoPor:null, solicitadoEm:null };
 
 // O dia do salao vira as 06:00, nao a meia-noite: a casa fecha 00:00 e uma
 // mesa aberta 23:40 nao pode sumir na virada. Mesma regra no servidor.
@@ -7441,6 +7324,21 @@ function chaveItem(it) { return String(it?.id) + "|" + (it?.variacao || ""); }
 // ("sem salada") é outra linha, para a cozinha saber qual unidade é qual.
 // Conta, resumo e pagamento continuam somando pelo chaveItem.
 function chaveLinha(it) { return chaveItem(it) + "|" + String(it?.nota || "").trim().toLowerCase(); }
+
+const MESA_LIBERADA = { status:"livre", abertura:null, garcom:"", solicitadoPor:null, solicitadoEm:null };
+// Mesa sem nada para cobrar: nenhum item pendente e nenhuma rodada com item.
+// A rodada que o dono esvazia pelo ✏️ continua gravada (é por ela que o
+// estoque volta), mas não conta. Antes ela segurava a mesa "Ocupada R$ 0,00",
+// com Fechar desligado, e só o adm soltava, com motivo (4 vezes em 19/12/2026).
+const rodadaComItens = (r) => (r?.itens || []).length > 0;
+const comandaSemNada = (s) => !(s?.itens || []).length && !(s?.rodadas || []).some(rodadaComItens);
+const mesaSemNada = (m) => (m?.subComandas || []).every(comandaSemNada);
+// "Ocupada" ou "conta" sem nada para cobrar volta a livre ("Chamar" e depois
+// "Cancelar" numa mesa vazia deixava ocupada). "Chamando" fica: é o cliente.
+function soltarMesaVazia(m) {
+  if (!m || !mesaSemNada(m)) return m;
+  return m.status === "ocupada" || m.status === "conta" ? { ...m, ...MESA_LIBERADA } : m;
+}
 
 // ── Dois aparelhos na mesma mesa (o servidor respondeu 409) ──────
 // Antes, o aparelho que chegava por ultimo jogava fora o que tinha lancado
@@ -7554,13 +7452,13 @@ function mesclarMesa(base, local, remota) {
   const mesa = { ...R, ...(L.tipo ? { tipo: L.tipo, nome: L.nome, icon: L.icon } : {}), id: L.id ?? R.id };
   for (const c of CAMPOS_DA_MESA) mesa[c] = tresVias(B[c], L[c], R[c]);
   mesa.subComandas = saida.length ? saida : [{ id: 1, label: "Comanda 1", cliente: "", itens: [], rodadas: [] }];
-  const temAlgo = mesa.subComandas.some(s => (s.itens || []).length || (s.rodadas || []).length);
+  const temAlgo = !mesaSemNada(mesa);
   if (temAlgo && (!mesa.status || mesa.status === "livre")) {
     mesa.status = "ocupada";
     mesa.abertura = mesa.abertura || L.abertura || R.abertura || new Date().toISOString();
     mesa.garcom = mesa.garcom || L.garcom || R.garcom || "";
   }
-  return mesa;
+  return soltarMesaVazia(mesa);
 }
 // fim mesclarMesa
 
@@ -8091,6 +7989,7 @@ function RodadasEditor({ rodadas, isDono, onSave, onReimprimir, onMandarCozinha 
     <div style={{background:"#fff",borderRadius:14,padding:"14px 16px",boxShadow:"0 2px 10px rgba(0,0,0,0.07)",marginBottom:8}}>
       <div style={{fontWeight:700,fontSize:12,color:"#888",marginBottom:8,textTransform:"uppercase"}}>📋 Lançados na conta</div>
       {rodadas.map((r, ri) => {
+        if (!rodadaComItens(r) && editIdx !== ri) return null;
         const recente = isRecente(r.hora);
         return (
         <div key={ri} style={{marginBottom:8,paddingBottom:8,borderBottom:"1px dashed #f0f0f0",borderRadius:recente?10:0,background:recente?"#d1fae5":"transparent",padding:recente?"8px 10px":"0",transition:"background 1s ease",border:recente?"1.5px solid #10b981":"none"}}>
@@ -8482,7 +8381,7 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
   const mesa = mesaRaw ? migrarMesa(mesaRaw) : null;
   // Toda edicao de mesa passa por aqui. Avisar o sync e o que separa
   // "o usuario mudou" de "meu cache esta velho".
-  function upd(m){ onMesaEditada?.(m.id); setMesas(p=>p.map(x=>x.id===m.id?m:x)); }
+  function upd(m0){ const m = soltarMesaVazia(m0); onMesaEditada?.(m.id); setMesas(p=>p.map(x=>x.id===m.id?m:x)); }
 
   // Depois de uma venda: a mesa que o servidor devolveu manda (ele tirou so o
   // que foi pago, sobre a versao mais nova). Servidor antigo nao devolve nada;
@@ -8498,7 +8397,7 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
     upd(previa);
     return previa;
   }
-  const temItens = (m) => (m?.subComandas || []).some(s => (s.itens || []).length || (s.rodadas || []).length);
+  const temItens = (m) => !mesaSemNada(m);
 
   // Troca de mesa confirmada na tela: o servidor muda as duas mesas e o
   // painel vai direto para a mesa nova.
@@ -8611,7 +8510,7 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
 
   function chgQty(chave,d){
     const itens=sc.itens.map(i=>chaveLinha(i)===chave?{...i,qty:(i.qty||1)+d}:i).filter(i=>i.qty>0);
-    const allEmpty = mesa.subComandas.every((s,i)=>i===scIdx?itens.length===0:s.itens.length===0&&(s.rodadas||[]).length===0);
+    const allEmpty = mesa.subComandas.every((s,i)=>comandaSemNada(i===scIdx?{...s,itens}:s));
     // Mesa que ficou sem nada volta a "livre" de verdade: sem hora de abertura
     // nem garcom. Antes so o status mudava e o cronometro seguia contando —
     // a mesa 6 apareceu "Livre" com 2h51min no mapa do adm.
@@ -8815,7 +8714,7 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
 
     // Remove a comanda fechada (previa; a versao do servidor prevalece)
     const novasSCs = mesa.subComandas.filter((_,i)=>i!==idxSC);
-    const novoStatus = novasSCs.length===0||novasSCs.every(s=>s.itens.length===0&&(s.rodadas||[]).length===0)?"livre":"ocupada";
+    const novoStatus = novasSCs.length===0||novasSCs.every(comandaSemNada)?"livre":"ocupada";
     const previa = novasSCs.length===0
       ? mesaZerada(mesa)
       : {...mesa, subComandas:novasSCs, status:novoStatus, solicitadoPor:null, solicitadoEm:null,
@@ -9735,7 +9634,7 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
                 {/* Botão remover comanda — só aparece quando há mais de 1 */}
                 {mesa.subComandas.length>1&&podeLancar&&(
                   <button onClick={()=>{
-                    const temItens = s.itens.length>0||(s.rodadas||[]).length>0;
+                    const temItens = !comandaSemNada(s);
                     if(temItens && !window.confirm(`Remover ${s.label}? Os itens serão perdidos.`)) return;
                     const novas = mesa.subComandas.filter((_,idx)=>idx!==i);
                     upd({...mesa, subComandas:novas});
@@ -9777,7 +9676,7 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
         </div>
 
         <div style={{padding:"12px 14px"}}>
-          {sc.itens.length===0&&(sc.rodadas||[]).length===0?(
+          {comandaSemNada(sc)?(
             <div style={{textAlign:"center",padding:"30px 0",color:"#ccc"}}><div style={{fontSize:36}}>🍢</div><div style={{marginTop:6,fontSize:14}}>{sc.label} vazia</div></div>
           ):(
             <div style={card2}>
@@ -9824,7 +9723,7 @@ function SalaoIntegrado({ cardapio: cardapioExterno, perfilSalao, setPerfilSalao
               <div style={{display:"flex",justifyContent:"space-between",paddingTop:8,fontSize:15,fontWeight:800,color:"#7b1a0a"}}><span>Total {sc.label}</span><span>{fmtR(totalSCAtual)}</span></div>
             </div>
           )}
-          {(sc.rodadas||[]).length>0&&(
+          {(sc.rodadas||[]).some(rodadaComItens)&&(
             <RodadasEditor rodadas={sc.rodadas} isDono={isDono} onSave={(novasRodadas) => {
               upd({...mesa, subComandas:mesa.subComandas.map((s,i)=>i===scIdx?{...s,rodadas:novasRodadas}:s)});
             }} onReimprimir={podeLancar ? (rodada) => imprimirCozinha(rodada, mesa.id, sc.label, { reimpressao: true }) : null}

@@ -292,6 +292,10 @@ export async function emitir(cfg, ref, nfce) {
     if (res.situacao === "processando") return resolverDuvida(cfg, ref, "ainda em processamento");
     throw new ErroFiscal(res.motivo, { incerto: true });
   }
+  // 5xx: a Focus (ou o proxy dela) pode ter caído DEPOIS de mandar para a
+  // SEFAZ. Dar como erro liberava emitir de novo com outra referência, e
+  // saíam duas notas da mesma venda. A consulta diz se a nota existe.
+  if (r.http >= 500) return resolverDuvida(cfg, ref, "a Focus NFe respondeu HTTP " + r.http);
   throw erroDaResposta(r);
 }
 

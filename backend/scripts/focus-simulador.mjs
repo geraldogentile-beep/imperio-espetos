@@ -91,6 +91,7 @@ function resposta(ref, nota) {
   };
 }
 
+let foraUsado = false;
 function json(res, code, obj) { res.writeHead(code, { "Content-Type": "application/json" }); res.end(JSON.stringify(obj)); }
 
 const srv = http.createServer((req, res) => {
@@ -122,6 +123,8 @@ const srv = http.createServer((req, res) => {
       if (erros.length) return json(res, 422, { codigo: "erro_validacao_schema", mensagem: "Erro de validação", erros });
 
       const nomes = (corpo.items || []).map(i => i.descricao).join(" ");
+      // FORA: a Focus cai antes de receber (503, a nota não existe), só na 1ª vez
+      if (/FORA/.test(nomes) && !foraUsado) { foraUsado = true; return json(res, 503, { codigo: "indisponivel", mensagem: "Service Unavailable" }); }
       const nota = { corpo, numero: ++numero, criadoEm: Date.now() };
       if (/REJEITAR/.test(nomes)) {
         Object.assign(nota, { status: "erro_autorizacao", status_sefaz: "778", mensagem_sefaz: "Rejeição: Informado NCM inexistente" });
@@ -131,6 +134,8 @@ const srv = http.createServer((req, res) => {
       notas.set(ref, nota);
 
       if (/QUEDA/.test(nomes)) { req.socket.destroy(); return; }
+      // GATEWAY: autorizou, mas o proxy devolveu 502
+      if (/GATEWAY/.test(nomes)) return json(res, 502, { codigo: "bad_gateway", mensagem: "Bad Gateway" });
       if (/LENTO/.test(nomes)) { setTimeout(() => json(res, 201, resposta(ref, nota)), 3000); return; }
       return json(res, 201, resposta(ref, nota));
     }
